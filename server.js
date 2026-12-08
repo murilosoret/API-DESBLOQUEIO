@@ -957,17 +957,33 @@ app.delete('/excluir-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
 // =============================================
 app.get('/cliente/parcelas', auth, async (req, res) => {
     if (req.user?.role !== 'cliente') {
-        return res.status(403).json({ erro: 'Acesso permitido somente para clientes.' });
+        return res.status(403).json({
+            erro: 'Acesso permitido somente para clientes.'
+        });
     }
 
     const codEmp = Number(req.user.cod_emp);
+
     if (!Number.isInteger(codEmp) || codEmp <= 0) {
-        return res.status(401).json({ erro: 'Sessão sem empresa vinculada. Entre novamente.' });
+        return res.status(401).json({
+            erro: 'Sessão sem empresa vinculada. Entre novamente.'
+        });
     }
 
     try {
         const empresaResult = await pool.query(
-            'SELECT CNPJ, NOME_FANTASIA FROM EMPRESAS WHERE COD_EMP = $1',
+            `SELECT
+                CNPJ AS cnpj,
+                NOME_FANTASIA AS nome,
+                RAZAO_SOCIAL AS razao_social,
+                EMAIL AS email,
+                TELEFONE AS telefone,
+                PLANO AS plano,
+                VALOR_MENSAL AS valor_mensal,
+                DATA_CADASTRO AS data_cadastro,
+                ATIVO AS ativo
+             FROM EMPRESAS
+             WHERE COD_EMP = $1`,
             [codEmp]
         );
 
@@ -978,7 +994,7 @@ app.get('/cliente/parcelas', auth, async (req, res) => {
         const parcelasResult = await pool.query(
             `SELECT
                 NUMERO_PARCELA AS numero_parcela,
-                VALOR::DECIMAL(10,2) AS valor,
+                VALOR::DECIMAL(10, 2) AS valor,
                 DATA_VENCIMENTO AS data_vencimento,
                 DATA_PAGAMENTO AS data_pagamento,
                 PAGO AS pago,
@@ -991,15 +1007,14 @@ app.get('/cliente/parcelas', auth, async (req, res) => {
         );
 
         return res.json({
-            empresa: {
-                cnpj: empresaResult.rows[0].cnpj,
-                nome: empresaResult.rows[0].nome_fantasia
-            },
+            empresa: empresaResult.rows[0],
             parcelas: parcelasResult.rows
         });
     } catch (error) {
         console.error('Erro ao consultar parcelas do cliente:', error);
-        return res.status(500).json({ erro: 'Erro ao consultar mensalidades.' });
+        return res.status(500).json({
+            erro: 'Erro ao consultar mensalidades.'
+        });
     }
 });
 
