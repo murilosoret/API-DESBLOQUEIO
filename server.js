@@ -391,6 +391,7 @@ app.get('/empresas', authOuSenha, async (req, res) => {
                 E.NOME_FANTASIA AS "NOME_FANTASIA",
                 E.RAZAO_SOCIAL AS "RAZAO_SOCIAL",
                 E.EMAIL AS "EMAIL",
+                E.TELEFONE AS "TELEFONE",
                 E.ATIVO AS "ATIVO",
                 E.BLOQUEADO AS "BLOQUEADO",
                 E.MOTIVO_BLOQUEIO AS "MOTIVO_BLOQUEIO",
@@ -431,6 +432,7 @@ app.get('/empresas', authOuSenha, async (req, res) => {
                 E.NOME_FANTASIA,
                 E.RAZAO_SOCIAL,
                 E.EMAIL,
+                E.TELEFONE,
                 E.ATIVO,
                 E.BLOQUEADO,
                 E.MOTIVO_BLOQUEIO,
@@ -453,6 +455,106 @@ app.get('/empresas', authOuSenha, async (req, res) => {
         });
     }
 });
+
+// =============================================
+// ROTA: EDITAR DADOS DA EMPRESA
+// =============================================
+app.put('/empresa/:cnpj/dados', authOuSenha, async (req, res) => {
+
+    const cnpj = limparCnpj(req.params.cnpj);
+    const cnpjFormatado = formatarCnpj(cnpj);
+
+    const {
+        nome_fantasia,
+        razao_social,
+        email,
+        telefone,
+        plano,
+        valor_mensal
+    } = req.body;
+
+    // Validações
+    if (!nome_fantasia || !razao_social) {
+        return res.status(400).json({
+            sucesso: false,
+            erro: 'Nome fantasia e razão social são obrigatórios.'
+        });
+    }
+
+    if (
+        valor_mensal === undefined ||
+        valor_mensal === null ||
+        !Number.isFinite(Number(valor_mensal)) ||
+        Number(valor_mensal) < 0
+    ) {
+        return res.status(400).json({
+            sucesso: false,
+            erro: 'Informe um valor mensal válido.'
+        });
+    }
+
+    try {
+
+        const result = await pool.query(
+            `UPDATE EMPRESAS
+             SET
+                NOME_FANTASIA = $1,
+                RAZAO_SOCIAL = $2,
+                EMAIL = $3,
+                TELEFONE = $4,
+                PLANO = $5,
+                VALOR_MENSAL = $6
+             WHERE CNPJ = $7
+             RETURNING
+                COD_EMP,
+                CNPJ,
+                NOME_FANTASIA,
+                RAZAO_SOCIAL,
+                EMAIL,
+                TELEFONE,
+                PLANO,
+                VALOR_MENSAL,
+                TO_CHAR(DATA_CADASTRO, 'DD/MM/YYYY') AS DATA_CADASTRO,
+                ATIVO,
+                BLOQUEADO`,
+            [
+                nome_fantasia.trim(),
+                razao_social.trim(),
+                email?.trim() || null,
+                telefone?.trim() || null,
+                plano || 'MENSAL',
+                Number(valor_mensal),
+                cnpjFormatado
+            ]
+        );
+
+        if (result.rowCount === 0) {
+            return res.status(404).json({
+                sucesso: false,
+                erro: 'Empresa não encontrada.'
+            });
+        }
+
+        console.log(`Dados da empresa ${cnpj} atualizados.`);
+
+        return res.json({
+            sucesso: true,
+            mensagem: 'Dados da empresa atualizados com sucesso.',
+            empresa: result.rows[0]
+        });
+
+    } catch (error) {
+
+        console.error('Erro ao editar dados da empresa:', error);
+
+        return res.status(500).json({
+            sucesso: false,
+            erro: 'Erro ao atualizar os dados da empresa.',
+            detalhe: error.message
+        });
+    }
+});
+
 
 // =============================================
 // ROTA: LISTAR PARCELAS DE UMA EMPRESA
@@ -584,46 +686,88 @@ app.delete('/bloquear/:cnpj', authOuSenha, async (req, res) => {
 // =============================================
 // ROTA: DAR BAIXA EM UMA PARCELA
 // =============================================
+
 app.post('/baixar-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
+
     const cnpj = limparCnpj(req.params.cnpj);
     const cnpjFormatado = formatarCnpj(cnpj);
     const numero = parseInt(req.params.numero);
+
     const { forma_pagamento } = req.body;
 
-    console.log(`📌 Baixar parcela - CNPJ: ${cnpj}, Parcela: ${numero}, Forma: ${forma_pagamento}`);
+    if (!Number.isInteger(numero) || numero <= 0) {
+        return res.status(400).json({
+            sucesso: false,
+            erro: 'Número da parcela inválido.'
+        });
+    }
+
+    if (!forma_pagamento) {
+        return res.status(400).json({
+            sucesso: false,
+            erro: 'Informe a forma de pagamento.'
+        });
+    }
+
+    console.log(
+        `Baixar parcela - CNPJ: ${cnpj}, Parcela: ${numero}, Forma: ${forma_pagamento}`
+    );
 
     try {
+
         const empresaResult = await pool.query(
             'SELECT COD_EMP FROM EMPRESAS WHERE CNPJ = $1',
             [cnpjFormatado]
         );
 
         if (empresaResult.rows.length === 0) {
-            return res.status(404).json({ erro: 'Empresa não encontrada' });
+            return res.status(404).json({
+                sucesso: false,
+                erro: 'Empresa não encontrada.'
+            });
         }
 
         const codEmp = empresaResult.rows[0].cod_emp;
 
         const result = await pool.query(
-            `UPDATE PARCELAS 
-             SET PAGO = TRUE, 
-                 DATA_PAGAMENTO = CURRENT_DATE, 
-                 FORMA_PAGAMENTO = $1,
-                 STATUS = 'PAGA'
-             WHERE COD_EMP = $2 AND NUMERO_PARCELA = $3`,
+            `UPDATE PARCELAS
+             SET
+                PAGO = TRUE,
+                DATA_PAGAMENTO = CURRENT_DATE,
+                FORMA_PAGAMENTO = $1,
+                STATUS = 'PAGA'
+             WHERE COD_EMP = $2
+               AND NUMERO_PARCELA = $3
+               AND PAGO = FALSE
+             RETURNING NUMERO_PARCELA`,
             [forma_pagamento, codEmp, numero]
         );
 
         if (result.rowCount === 0) {
-            return res.status(404).json({ erro: 'Parcela não encontrada' });
+            return res.status(404).json({
+                sucesso: false,
+                erro: 'Parcela não encontrada ou já paga.'
+            });
         }
 
-        console.log(`✅ Parcela ${numero} da empresa ${cnpj} recebeu baixa`);
-        res.json({ sucesso: true, mensagem: 'Baixa realizada com sucesso' });
+        console.log(
+            `Parcela ${numero} da empresa ${cnpj} recebeu baixa.`
+        );
+
+        return res.json({
+            sucesso: true,
+            mensagem: 'Baixa realizada com sucesso.'
+        });
 
     } catch (error) {
-        console.error('❌ Erro ao dar baixa:', error);
-        res.status(500).json({ erro: 'Erro ao dar baixa na parcela', detalhe: error.message });
+
+        console.error('Erro ao dar baixa:', error);
+
+        return res.status(500).json({
+            sucesso: false,
+            erro: 'Erro ao dar baixa na parcela.',
+            detalhe: error.message
+        });
     }
 });
 
