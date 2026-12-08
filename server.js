@@ -1372,6 +1372,63 @@ app.post('/empresa/:cnpj/reativar', authOuSenha, async (req, res) => {
         });
     }
 });
+// =============================================
+// ROTA: CADASTRAR RESPONSÁVEL
+// =============================================
+
+app.post('/responsaveis', authOuSenha, async (req, res) => {
+    const { usuario, email, cargo, senha, cod_emp } = req.body;
+    const codEmp = Number(cod_emp);
+
+    if (
+        !usuario?.trim() ||
+        !email?.trim() ||
+        !cargo?.trim() ||
+        !senha ||
+        senha.length < 8 ||
+        !Number.isInteger(codEmp) ||
+        codEmp <= 0
+    ) {
+        return res.status(400).json({
+            erro: 'Informe usuário, e-mail, cargo, senha com pelo menos 8 caracteres e empresa válida.'
+        });
+    }
+
+    try {
+        const empresa = await pool.query(
+            'SELECT COD_EMP FROM EMPRESAS WHERE COD_EMP = $1',
+            [codEmp]
+        );
+
+        if (empresa.rowCount === 0) {
+            return res.status(404).json({ erro: 'Empresa não encontrada.' });
+        }
+
+        const senhaHash = await bcrypt.hash(senha, 12);
+
+        const resultado = await pool.query(
+            `INSERT INTO RESPONSAVEIS
+                (COD_EMP, USUARIO, EMAIL, CARGO, SENHA_HASH)
+             VALUES ($1, $2, $3, $4, $5)
+             RETURNING COD_RESPONSAVEL, COD_EMP, USUARIO, EMAIL, CARGO, ATIVO, CRIADO_EM`,
+            [codEmp, usuario.trim(), email.trim().toLowerCase(), cargo.trim(), senhaHash]
+        );
+
+        return res.status(201).json({
+            sucesso: true,
+            responsavel: resultado.rows[0]
+        });
+    } catch (error) {
+        if (error.code === '23505') {
+            return res.status(409).json({
+                erro: 'Já existe um responsável com esse usuário ou e-mail nesta empresa.'
+            });
+        }
+
+        console.error('Erro ao cadastrar responsável:', error);
+        return res.status(500).json({ erro: 'Erro interno ao cadastrar responsável.' });
+    }
+});
 
 // =============================================
 // ROTA INICIAL
