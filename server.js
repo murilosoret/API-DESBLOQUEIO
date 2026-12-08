@@ -953,6 +953,57 @@ app.delete('/excluir-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
 });
 
 // =============================================
+// ROTA: LISTAR PARCELAS DO CLIENTE
+// =============================================
+app.get('/cliente/parcelas', auth, async (req, res) => {
+    if (req.user?.role !== 'cliente') {
+        return res.status(403).json({ erro: 'Acesso permitido somente para clientes.' });
+    }
+
+    const codEmp = Number(req.user.cod_emp);
+    if (!Number.isInteger(codEmp) || codEmp <= 0) {
+        return res.status(401).json({ erro: 'Sessão sem empresa vinculada. Entre novamente.' });
+    }
+
+    try {
+        const empresaResult = await pool.query(
+            'SELECT CNPJ, NOME_FANTASIA FROM EMPRESAS WHERE COD_EMP = $1',
+            [codEmp]
+        );
+
+        if (empresaResult.rowCount === 0) {
+            return res.status(404).json({ erro: 'Empresa não encontrada.' });
+        }
+
+        const parcelasResult = await pool.query(
+            `SELECT
+                NUMERO_PARCELA AS numero_parcela,
+                VALOR::DECIMAL(10,2) AS valor,
+                DATA_VENCIMENTO AS data_vencimento,
+                DATA_PAGAMENTO AS data_pagamento,
+                PAGO AS pago,
+                FORMA_PAGAMENTO AS forma_pagamento,
+                STATUS AS status
+             FROM PARCELAS
+             WHERE COD_EMP = $1
+             ORDER BY NUMERO_PARCELA ASC`,
+            [codEmp]
+        );
+
+        return res.json({
+            empresa: {
+                cnpj: empresaResult.rows[0].cnpj,
+                nome: empresaResult.rows[0].nome_fantasia
+            },
+            parcelas: parcelasResult.rows
+        });
+    } catch (error) {
+        console.error('Erro ao consultar parcelas do cliente:', error);
+        return res.status(500).json({ erro: 'Erro ao consultar mensalidades.' });
+    }
+});
+
+// =============================================
 // ROTA: ALTERNAR BLOQUEIO MANUAL (Toggle)
 // =============================================
 
