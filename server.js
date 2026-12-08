@@ -13,6 +13,7 @@ app.use(cors({
         'https://axiomsoft.com.br',
         'https://www.axiomsoft.com.br',
         'http://localhost:5173',
+        'http://localhost:5174',
         'http://localhost:3000',
     ],
     credentials: true,
@@ -177,20 +178,6 @@ app.post('/registrar', async (req, res) => {
 
         const codEmp = insertResult.rows[0].cod_emp;
 
-        // Gerar 12 parcelas para o primeiro ano
-        const hoje = new Date();
-        for (let i = 1; i <= 12; i++) {
-            const vencimento = new Date(hoje);
-            vencimento.setMonth(hoje.getMonth() + i);
-            const dataVencimento = vencimento.toISOString().split('T')[0];
-
-            await pool.query(
-                `INSERT INTO PARCELAS (COD_EMP, NUMERO_PARCELA, VALOR, DATA_VENCIMENTO, PAGO) 
-                 VALUES ($1, $2, $3, $4, FALSE)`,
-                [codEmp, i, valor_mensal || 130.00, dataVencimento]
-            );
-        }
-
         console.log(`✅ Nova empresa cadastrada: ${cnpjLimpo} - ${nomeFantasiaFinal}`);
 
         res.json({
@@ -206,6 +193,80 @@ app.post('/registrar', async (req, res) => {
         res.status(500).json({ erro: 'Erro interno ao cadastrar empresa' });
     }
 });
+
+
+// =============================================
+// ROTA: EDITAR PARCELA
+// =============================================
+app.put('/editar-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
+    const cnpj = limparCnpj(req.params.cnpj);
+    const cnpjFormatado = formatarCnpj(cnpj);
+    const numero = parseInt(req.params.numero);
+
+    const { valor, data_vencimento } = req.body;
+
+    if (
+        !Number.isInteger(numero) ||
+        !Number.isFinite(Number(valor)) ||
+        Number(valor) <= 0 ||
+        !data_vencimento ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(data_vencimento)
+    ) {
+        return res.status(400).json({
+            erro: 'Informe um valor e uma data de vencimento válidos.'
+        });
+    }
+
+    try {
+        const empresaResult = await pool.query(
+            'SELECT COD_EMP FROM EMPRESAS WHERE CNPJ = $1',
+            [cnpjFormatado]
+        );
+
+        if (empresaResult.rows.length === 0) {
+            return res.status(404).json({
+                erro: 'Empresa não encontrada.'
+            });
+        }
+
+        const codEmp = empresaResult.rows[0].cod_emp;
+
+        const result = await pool.query(
+            `UPDATE PARCELAS
+             SET VALOR = $1,
+                 DATA_VENCIMENTO = $2,
+                 STATUS = CASE
+                     WHEN $2::DATE < CURRENT_DATE THEN 'ATRASADA'
+                     ELSE 'PENDENTE'
+                 END
+             WHERE COD_EMP = $3
+               AND NUMERO_PARCELA = $4
+               AND PAGO = FALSE
+             RETURNING NUMERO_PARCELA`,
+            [Number(valor), data_vencimento, codEmp, numero]
+        );
+
+        if (result.rowCount === 0) {
+            return res.status(404).json({
+                erro: 'Parcela não encontrada ou já paga. Parcelas pagas não podem ser editadas.'
+            });
+        }
+
+        res.json({
+            sucesso: true,
+            mensagem: 'Parcela atualizada com sucesso.'
+        });
+
+    } catch (error) {
+        console.error('Erro ao editar parcela:', error);
+
+        res.status(500).json({
+            erro: 'Erro ao editar parcela.',
+            detalhe: error.message
+        });
+    }
+});
+
 
 // =============================================
 // ROTA: VERIFICAR SE ESTÁ LIBERADO
