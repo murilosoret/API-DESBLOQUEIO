@@ -117,7 +117,15 @@ function authOuSenha(req, res, next) {
 // ROTA: REGISTRAR EMPRESA
 // =============================================
 app.post('/registrar', async (req, res) => {
-    const { cnpj, razao_social, nome_fantasia, email, telefone, plano, valor_mensal } = req.body;
+    const {
+        cnpj,
+        razao_social,
+        nome_fantasia,
+        email,
+        telefone,
+        plano,
+        valor_mensal
+    } = req.body;
 
     const cnpjLimpo = limparCnpj(cnpj);
     const cnpjFormatado = formatarCnpj(cnpjLimpo);
@@ -128,72 +136,105 @@ app.post('/registrar', async (req, res) => {
         });
     }
 
-    // Validar formato do CNPJ (aceita alfanumérico)
     if (cnpjLimpo.length !== 14) {
         return res.status(400).json({
-            erro: 'CNPJ inválido. O CNPJ deve ter 14 caracteres (incluindo letras para alfanumérico)'
+            erro: 'CNPJ inválido. O CNPJ deve ter 14 caracteres.'
         });
     }
 
     try {
-        // Verificar se empresa já existe
         const result = await pool.query(
-            'SELECT COD_EMP, CNPJ, NOME_FANTASIA, BLOQUEADO FROM EMPRESAS WHERE CNPJ = $1',
+            `SELECT COD_EMP, CNPJ, NOME_FANTASIA, BLOQUEADO, ATIVO
+             FROM EMPRESAS
+             WHERE CNPJ = $1`,
             [cnpjFormatado]
         );
 
         if (result.rows.length > 0) {
             const empresa = result.rows[0];
 
-            // Verificar parcelas pendentes
             const parcelasResult = await pool.query(
-                `SELECT COUNT(*) as total FROM PARCELAS 
-                 WHERE COD_EMP = $1 AND PAGO = FALSE AND DATA_VENCIMENTO < CURRENT_DATE`,
+                `SELECT COUNT(*) AS total
+                 FROM PARCELAS
+                 WHERE COD_EMP = $1
+                   AND PAGO = FALSE
+                   AND DATA_VENCIMENTO < CURRENT_DATE`,
                 [empresa.cod_emp]
             );
 
-            const temPendencia = parcelasResult.rows[0].total > 0;
-            const liberado = !empresa.bloqueado && !temPendencia;
+            const temPendencia = Number(parcelasResult.rows[0].total) > 0;
+            const ativa = empresa.ativo === true;
+            const bloqueada = empresa.bloqueado === true;
+
+            const liberado = ativa && !bloqueada && !temPendencia;
 
             return res.json({
                 sucesso: true,
-                mensagem: 'Empresa já cadastrada',
+                mensagem: !ativa
+                    ? 'Empresa cadastrada, mas está inativa.'
+                    : 'Empresa já cadastrada',
                 cod_emp: empresa.cod_emp,
-                liberado: liberado,
+                ativo: ativa,
+                bloqueado: bloqueada,
+                liberado,
                 pendente: temPendencia
             });
         }
 
-        // Empresa nova - cadastrar
         const nomeRazaosocial = razao_social || nome_fantasia;
         const nomeFantasiaFinal = nome_fantasia || razao_social;
 
         const insertResult = await pool.query(
-            `INSERT INTO EMPRESAS 
-             (CNPJ, RAZAO_SOCIAL, NOME_FANTASIA, EMAIL, TELEFONE, PLANO, VALOR_MENSAL, DATA_CADASTRO, ATIVO, BLOQUEADO) 
-             VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), TRUE, TRUE) 
+            `INSERT INTO EMPRESAS
+             (
+                 CNPJ,
+                 RAZAO_SOCIAL,
+                 NOME_FANTASIA,
+                 EMAIL,
+                 TELEFONE,
+                 PLANO,
+                 VALOR_MENSAL,
+                 DATA_CADASTRO,
+                 ATIVO,
+                 BLOQUEADO
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), TRUE, TRUE)
              RETURNING COD_EMP`,
-            [cnpjFormatado, nomeRazaosocial, nomeFantasiaFinal, email || null, telefone || null, plano || 'MENSAL', valor_mensal || 130.00]
+            [
+                cnpjFormatado,
+                nomeRazaosocial,
+                nomeFantasiaFinal,
+                email || null,
+                telefone || null,
+                plano || 'MENSAL',
+                valor_mensal || 130.00
+            ]
         );
 
         const codEmp = insertResult.rows[0].cod_emp;
 
-        console.log(`✅ Nova empresa cadastrada: ${cnpjLimpo} - ${nomeFantasiaFinal}`);
+        console.log(
+            `Nova empresa cadastrada: ${cnpjLimpo} - ${nomeFantasiaFinal}`
+        );
 
         res.json({
             sucesso: true,
             mensagem: 'Empresa cadastrada com sucesso',
             cod_emp: codEmp,
+            ativo: true,
+            bloqueado: true,
             liberado: false,
-            pendente: true
+            pendente: false
         });
 
     } catch (error) {
         console.error('Erro ao registrar empresa:', error);
-        res.status(500).json({ erro: 'Erro interno ao cadastrar empresa' });
+
+        res.status(500).json({
+            erro: 'Erro interno ao cadastrar empresa'
+        });
     }
 });
-
 
 // =============================================
 // ROTA: EDITAR PARCELA
@@ -277,7 +318,9 @@ app.get('/verificar/:cnpj', async (req, res) => {
 
     try {
         const result = await pool.query(
-            'SELECT COD_EMP, BLOQUEADO FROM EMPRESAS WHERE CNPJ = $1',
+            `SELECT COD_EMP, BLOQUEADO, ATIVO
+             FROM EMPRESAS
+             WHERE CNPJ = $1`,
             [cnpjFormatado]
         );
 
@@ -285,67 +328,129 @@ app.get('/verificar/:cnpj', async (req, res) => {
             return res.json({
                 liberado: false,
                 cadastrado: false,
+                ativo: false,
                 mensagem: 'Empresa não cadastrada'
             });
         }
 
         const empresa = result.rows[0];
 
+        if (empresa.ativo === false) {
+            return res.json({
+                liberado: false,
+                cadastrado: true,
+                ativo: false,
+                bloqueado: true,
+                motivo: 'EMPRESA_INATIVA',
+                mensagem: 'Empresa desativada.'
+            });
+        }
+
         const parcelasResult = await pool.query(
-            `SELECT COUNT(*) as total FROM PARCELAS 
-             WHERE COD_EMP = $1 AND PAGO = FALSE AND DATA_VENCIMENTO < CURRENT_DATE`,
+            `SELECT COUNT(*) AS total
+             FROM PARCELAS
+             WHERE COD_EMP = $1
+               AND PAGO = FALSE
+               AND DATA_VENCIMENTO < CURRENT_DATE`,
             [empresa.cod_emp]
         );
 
-        const temPendencia = parcelasResult.rows[0].total > 0;
-        const liberado = !empresa.bloqueado && !temPendencia;
+        const temPendencia = Number(parcelasResult.rows[0].total) > 0;
+        const bloqueado = empresa.bloqueado === true;
+
+        const liberado = !bloqueado && !temPendencia;
 
         res.json({
-            liberado: liberado,
+            liberado,
             cadastrado: true,
+            ativo: true,
+            bloqueado,
             pendente: temPendencia,
-            parcelas_vencidas: parcelasResult.rows[0].total
+            parcelas_vencidas: Number(parcelasResult.rows[0].total)
         });
 
     } catch (error) {
         console.error('Erro ao verificar:', error);
-        res.status(500).json({ erro: 'Erro ao verificar status' });
+
+        res.status(500).json({
+            erro: 'Erro ao verificar status'
+        });
     }
 });
 
 // =============================================
 // ROTA: LISTAR TODAS EMPRESAS (ADMIN)
 // =============================================
+
 app.get('/empresas', authOuSenha, async (req, res) => {
     try {
         const result = await pool.query(`
-            SELECT 
-                E.COD_EMP as "COD_EMP",
-                E.CNPJ as "CNPJ",
-                E.NOME_FANTASIA as "NOME_FANTASIA",
-                E.RAZAO_SOCIAL as "RAZAO_SOCIAL",
-                E.EMAIL as "EMAIL",
-                E.BLOQUEADO as "BLOQUEADO",
-                E.MOTIVO_BLOQUEIO as "MOTIVO_BLOQUEIO",
-                E.PLANO as "PLANO",
-                E.VALOR_MENSAL as "VALOR_MENSAL",
-                TO_CHAR(E.DATA_CADASTRO, 'DD/MM/YYYY') as "DATA_CADASTRO",
-                COUNT(P.COD_PAR) as "TOTAL_PARCELAS",
-                COUNT(CASE WHEN P.PAGO = TRUE THEN 1 END) as "TOTAL_PAGAS",
-                COUNT(CASE WHEN P.PAGO = FALSE AND P.DATA_VENCIMENTO < CURRENT_DATE THEN 1 END) as "VENCIDAS",
-                COUNT(CASE WHEN P.PAGO = FALSE AND P.DATA_VENCIMENTO >= CURRENT_DATE THEN 1 END) as "NAO_VENCIDAS"
+            SELECT
+                E.COD_EMP AS "COD_EMP",
+                E.CNPJ AS "CNPJ",
+                E.NOME_FANTASIA AS "NOME_FANTASIA",
+                E.RAZAO_SOCIAL AS "RAZAO_SOCIAL",
+                E.EMAIL AS "EMAIL",
+                E.ATIVO AS "ATIVO",
+                E.BLOQUEADO AS "BLOQUEADO",
+                E.MOTIVO_BLOQUEIO AS "MOTIVO_BLOQUEIO",
+                E.PLANO AS "PLANO",
+                E.VALOR_MENSAL AS "VALOR_MENSAL",
+                TO_CHAR(E.DATA_CADASTRO, 'DD/MM/YYYY') AS "DATA_CADASTRO",
+
+                COUNT(P.COD_PAR) AS "TOTAL_PARCELAS",
+
+                COUNT(
+                    CASE WHEN P.PAGO = TRUE THEN 1 END
+                ) AS "TOTAL_PAGAS",
+
+                COUNT(
+                    CASE
+                        WHEN P.PAGO = FALSE
+                         AND P.DATA_VENCIMENTO < CURRENT_DATE
+                        THEN 1
+                    END
+                ) AS "VENCIDAS",
+
+                COUNT(
+                    CASE
+                        WHEN P.PAGO = FALSE
+                         AND P.DATA_VENCIMENTO >= CURRENT_DATE
+                        THEN 1
+                    END
+                ) AS "NAO_VENCIDAS"
+
             FROM EMPRESAS E
-            LEFT JOIN PARCELAS P ON E.COD_EMP = P.COD_EMP
-            GROUP BY 
-                E.COD_EMP, E.CNPJ, E.NOME_FANTASIA, E.RAZAO_SOCIAL, E.EMAIL, 
-                E.BLOQUEADO, E.MOTIVO_BLOQUEIO, E.PLANO, E.VALOR_MENSAL, E.DATA_CADASTRO
+
+            LEFT JOIN PARCELAS P
+                ON E.COD_EMP = P.COD_EMP
+
+            GROUP BY
+                E.COD_EMP,
+                E.CNPJ,
+                E.NOME_FANTASIA,
+                E.RAZAO_SOCIAL,
+                E.EMAIL,
+                E.ATIVO,
+                E.BLOQUEADO,
+                E.MOTIVO_BLOQUEIO,
+                E.PLANO,
+                E.VALOR_MENSAL,
+                E.DATA_CADASTRO
+
+            ORDER BY E.COD_EMP DESC
         `);
 
-        res.json({ empresas: result.rows });
+        res.json({
+            empresas: result.rows
+        });
 
     } catch (error) {
         console.error('Erro ao listar empresas:', error);
-        res.status(500).json({ erro: 'Erro ao listar empresas' });
+
+        res.status(500).json({
+            erro: 'Erro ao listar empresas'
+        });
     }
 });
 
@@ -397,34 +502,59 @@ app.get('/parcelas/:cnpj', authOuSenha, async (req, res) => {
 // =============================================
 // ROTA: LIBERAR EMPRESA
 // =============================================
+
 app.post('/liberar/:cnpj', authOuSenha, async (req, res) => {
     const cnpj = limparCnpj(req.params.cnpj);
     const cnpjFormatado = formatarCnpj(cnpj);
 
     try {
         const result = await pool.query(
-            'SELECT COD_EMP FROM EMPRESAS WHERE CNPJ = $1',
+            `SELECT COD_EMP, ATIVO
+             FROM EMPRESAS
+             WHERE CNPJ = $1`,
             [cnpjFormatado]
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ erro: 'Empresa não encontrada' });
+            return res.status(404).json({
+                erro: 'Empresa não encontrada'
+            });
         }
 
-        const codEmp = result.rows[0].cod_emp;
+        const empresa = result.rows[0];
+
+        if (empresa.ativo === false) {
+            return res.status(403).json({
+                sucesso: false,
+                liberado: false,
+                erro: 'Empresa inativa. Reative a empresa antes de desbloqueá-la.'
+            });
+        }
 
         await pool.query(
-            'UPDATE EMPRESAS SET BLOQUEADO = FALSE, MOTIVO_BLOQUEIO = NULL WHERE COD_EMP = $1',
-            [codEmp]
+            `UPDATE EMPRESAS
+             SET BLOQUEADO = FALSE,
+                 MOTIVO_BLOQUEIO = NULL
+             WHERE COD_EMP = $1`,
+            [empresa.cod_emp]
         );
 
-        res.json({ liberado: true, cnpj: cnpj });
+        res.json({
+            sucesso: true,
+            liberado: true,
+            ativo: true,
+            cnpj
+        });
 
     } catch (error) {
         console.error('Erro ao liberar:', error);
-        res.status(500).json({ erro: 'Erro ao liberar empresa' });
+
+        res.status(500).json({
+            erro: 'Erro ao liberar empresa'
+        });
     }
 });
+
 
 // =============================================
 // ROTA: BLOQUEAR EMPRESA
@@ -610,61 +740,98 @@ app.post('/gerar-parcelas/:cnpj', authOuSenha, async (req, res) => {
 // =============================================
 // ROTA: ALTERNAR BLOQUEIO MANUAL (Toggle)
 // =============================================
+
 app.post('/empresa/:cnpj/toggle-bloqueio', authOuSenha, async (req, res) => {
     const cnpj = limparCnpj(req.params.cnpj);
     const cnpjFormatado = formatarCnpj(cnpj);
 
     try {
         const empresaResult = await pool.query(
-            'SELECT BLOQUEADO FROM EMPRESAS WHERE CNPJ = $1',
+            `SELECT BLOQUEADO, ATIVO
+             FROM EMPRESAS
+             WHERE CNPJ = $1`,
             [cnpjFormatado]
         );
 
         if (empresaResult.rows.length === 0) {
-            return res.status(404).json({ erro: 'Empresa não encontrada' });
+            return res.status(404).json({
+                erro: 'Empresa não encontrada'
+            });
         }
 
-        const bloqueadoAtual = empresaResult.rows[0].bloqueado === true;
+        const empresa = empresaResult.rows[0];
+
+        if (empresa.ativo === false) {
+            return res.status(403).json({
+                sucesso: false,
+                bloqueado: true,
+                ativo: false,
+                erro: 'Empresa inativa. Reative a empresa antes de alterar o bloqueio.'
+            });
+        }
+
+        const bloqueadoAtual = empresa.bloqueado === true;
         const novoBloqueio = !bloqueadoAtual;
-        const motivo = novoBloqueio ? 'BLOQUEIO_MANUAL_ADMIN' : 'DESBLOQUEIO_MANUAL_ADMIN';
+
+        const motivo = novoBloqueio
+            ? 'BLOQUEIO_MANUAL_ADMIN'
+            : 'DESBLOQUEIO_MANUAL_ADMIN';
 
         await pool.query(
-            'UPDATE EMPRESAS SET BLOQUEADO = $1, MOTIVO_BLOQUEIO = $2 WHERE CNPJ = $3',
+            `UPDATE EMPRESAS
+             SET BLOQUEADO = $1,
+                 MOTIVO_BLOQUEIO = $2
+             WHERE CNPJ = $3`,
             [novoBloqueio, motivo, cnpjFormatado]
         );
 
-        console.log(`✅ Empresa ${cnpj} - Bloqueio manual: ${novoBloqueio ? 'BLOQUEADA' : 'DESBLOQUEADA'}`);
+        console.log(
+            `Empresa ${cnpj} - Bloqueio manual: ${
+                novoBloqueio ? 'BLOQUEADA' : 'DESBLOQUEADA'
+            }`
+        );
 
         res.json({
             sucesso: true,
             bloqueado: novoBloqueio,
-            mensagem: novoBloqueio ? 'Empresa bloqueada manualmente' : 'Empresa desbloqueada manualmente'
+            ativo: true,
+            mensagem: novoBloqueio
+                ? 'Empresa bloqueada manualmente'
+                : 'Empresa desbloqueada manualmente'
         });
 
     } catch (error) {
         console.error('Erro ao alternar bloqueio:', error);
-        res.status(500).json({ erro: 'Erro ao alternar bloqueio' });
+
+        res.status(500).json({
+            erro: 'Erro ao alternar bloqueio'
+        });
     }
 });
+
 
 // =============================================
 // ROTA: VERIFICAR BLOQUEIO COM TOLERÂNCIA DE 15 DIAS
 // =============================================
+
 app.get('/empresa/:cnpj/status-bloqueio', async (req, res) => {
     const cnpj = limparCnpj(req.params.cnpj);
     const cnpjFormatado = formatarCnpj(cnpj);
 
-    console.log(`🔍 Buscando empresa com CNPJ: ${cnpjFormatado}`);
+    console.log(`Buscando empresa com CNPJ: ${cnpjFormatado}`);
 
     try {
         const empresaResult = await pool.query(
-            'SELECT COD_EMP, BLOQUEADO, MOTIVO_BLOQUEIO FROM EMPRESAS WHERE CNPJ = $1',
+            `SELECT COD_EMP, BLOQUEADO, MOTIVO_BLOQUEIO, ATIVO
+             FROM EMPRESAS
+             WHERE CNPJ = $1`,
             [cnpjFormatado]
         );
 
         if (empresaResult.rows.length === 0) {
             return res.json({
                 cadastrada: false,
+                ativo: false,
                 bloqueado: true,
                 motivo: 'EMPRESA_NAO_CADASTRADA'
             });
@@ -672,62 +839,97 @@ app.get('/empresa/:cnpj/status-bloqueio', async (req, res) => {
 
         const empresa = empresaResult.rows[0];
 
-        // PRIORIDADE 1: BLOQUEIO (manual OU automático)
+        // PRIORIDADE 1: EMPRESA INATIVA
+        if (empresa.ativo === false) {
+            return res.json({
+                cadastrada: true,
+                ativo: false,
+                bloqueado: true,
+                motivo: 'EMPRESA_INATIVA',
+                bloqueio_manual: true,
+                pode_desbloquear: false,
+                nivel_aviso: 3,
+                dias_atraso: 0,
+                dias_restantes: 0,
+                mensagem: 'Esta empresa está desativada. Entre em contato com o administrador.'
+            });
+        }
+
+        // PRIORIDADE 2: BLOQUEIO MANUAL OU AUTOMÁTICO
         if (empresa.bloqueado === true) {
             const motivo = empresa.motivo_bloqueio || 'BLOQUEIO_MANUAL';
             const isManual = motivo.toUpperCase().includes('MANUAL');
 
-            // 🔥 Calcula os dias de atraso também (para mostrar no aviso)
             const parcelasResult = await pool.query(
-                `SELECT 
-            COUNT(*) as total,
-            MIN(DATA_VENCIMENTO) as primeira_vencida
-         FROM PARCELAS 
-         WHERE COD_EMP = $1 AND PAGO = FALSE AND DATA_VENCIMENTO < CURRENT_DATE`,
+                `SELECT
+                    COUNT(*) AS total,
+                    MIN(DATA_VENCIMENTO) AS primeira_vencida
+                 FROM PARCELAS
+                 WHERE COD_EMP = $1
+                   AND PAGO = FALSE
+                   AND DATA_VENCIMENTO < CURRENT_DATE`,
                 [empresa.cod_emp]
             );
 
             let diasAtraso = 0;
-            if (parcelasResult.rows[0].total > 0) {
-                const primeiraVencimento = new Date(parcelasResult.rows[0].primeira_vencida);
+
+            if (Number(parcelasResult.rows[0].total) > 0) {
+                const primeiraVencimento = new Date(
+                    parcelasResult.rows[0].primeira_vencida
+                );
+
                 const hoje = new Date();
+
                 primeiraVencimento.setHours(0, 0, 0, 0);
                 hoje.setHours(0, 0, 0, 0);
-                diasAtraso = Math.floor((hoje - primeiraVencimento) / (1000 * 60 * 60 * 24));
+
+                diasAtraso = Math.floor(
+                    (hoje - primeiraVencimento) / (1000 * 60 * 60 * 24)
+                );
             }
 
             return res.json({
                 cadastrada: true,
+                ativo: true,
                 bloqueado: true,
-                motivo: motivo,
-                bloqueio_manual: isManual,   // 🔥 só true se for manual de verdade
+                motivo,
+                bloqueio_manual: isManual,
                 pode_desbloquear: true,
                 nivel_aviso: 3,
                 dias_atraso: diasAtraso,
                 dias_restantes: 0,
-                parcelas_vencidas: parcelasResult.rows[0].total
+                parcelas_vencidas: Number(parcelasResult.rows[0].total)
             });
         }
 
         // VERIFICAR PARCELAS ATRASADAS
         const parcelasResult = await pool.query(
-            `SELECT 
-                COUNT(*) as total,
-                MIN(DATA_VENCIMENTO) as primeira_vencida
-             FROM PARCELAS 
-             WHERE COD_EMP = $1 AND PAGO = FALSE AND DATA_VENCIMENTO < CURRENT_DATE`,
+            `SELECT
+                COUNT(*) AS total,
+                MIN(DATA_VENCIMENTO) AS primeira_vencida
+             FROM PARCELAS
+             WHERE COD_EMP = $1
+               AND PAGO = FALSE
+               AND DATA_VENCIMENTO < CURRENT_DATE`,
             [empresa.cod_emp]
         );
 
-        const temParcelasAtrasadas = parcelasResult.rows[0].total > 0;
+        const totalParcelasAtrasadas = Number(parcelasResult.rows[0].total);
+        const temParcelasAtrasadas = totalParcelasAtrasadas > 0;
 
         if (!temParcelasAtrasadas) {
             await pool.query(
-                'UPDATE EMPRESAS SET data_ultimo_aviso = NULL, dias_aviso_enviado = 0, data_bloqueio_previsto = NULL WHERE COD_EMP = $1',
+                `UPDATE EMPRESAS
+                 SET data_ultimo_aviso = NULL,
+                     dias_aviso_enviado = 0,
+                     data_bloqueio_previsto = NULL
+                 WHERE COD_EMP = $1`,
                 [empresa.cod_emp]
             );
+
             return res.json({
                 cadastrada: true,
+                ativo: true,
                 bloqueado: false,
                 motivo: 'EM_DIA',
                 nivel_aviso: 0,
@@ -737,24 +939,34 @@ app.get('/empresa/:cnpj/status-bloqueio', async (req, res) => {
         }
 
         // CALCULAR DIAS DE ATRASO
-        const primeiraVencimento = new Date(parcelasResult.rows[0].primeira_vencida);
+        const primeiraVencimento = new Date(
+            parcelasResult.rows[0].primeira_vencida
+        );
+
         const hoje = new Date();
+
         primeiraVencimento.setHours(0, 0, 0, 0);
         hoje.setHours(0, 0, 0, 0);
 
-        const diasAtraso = Math.floor((hoje - primeiraVencimento) / (1000 * 60 * 60 * 24));
+        const diasAtraso = Math.floor(
+            (hoje - primeiraVencimento) / (1000 * 60 * 60 * 24)
+        );
 
-        console.log(`📊 Dias de atraso: ${diasAtraso}`);
+        console.log(`Dias de atraso: ${diasAtraso}`);
 
-        // Dias 1-3: Tolerância (sem aviso)
+        // DIAS 1 A 3: TOLERÂNCIA INICIAL
         if (diasAtraso <= 3) {
             await pool.query(
-                'UPDATE EMPRESAS SET dias_aviso_enviado = 0, data_bloqueio_previsto = CURRENT_DATE + INTERVAL \'15 days\' WHERE COD_EMP = $1',
+                `UPDATE EMPRESAS
+                 SET dias_aviso_enviado = 0,
+                     data_bloqueio_previsto = CURRENT_DATE + INTERVAL '15 days'
+                 WHERE COD_EMP = $1`,
                 [empresa.cod_emp]
             );
 
             return res.json({
                 cadastrada: true,
+                ativo: true,
                 bloqueado: false,
                 motivo: 'TOLERANCIA_INICIAL',
                 nivel_aviso: 0,
@@ -763,18 +975,25 @@ app.get('/empresa/:cnpj/status-bloqueio', async (req, res) => {
             });
         }
 
-        // Dias 4-7: Aviso amarelo
+        // DIAS 4 A 7: AVISO AMARELO
         if (diasAtraso >= 4 && diasAtraso <= 7) {
             await pool.query(
-                'UPDATE EMPRESAS SET data_ultimo_aviso = CURRENT_DATE, dias_aviso_enviado = 1, data_bloqueio_previsto = CURRENT_DATE + INTERVAL \'8 days\' WHERE COD_EMP = $1',
+                `UPDATE EMPRESAS
+                 SET data_ultimo_aviso = CURRENT_DATE,
+                     dias_aviso_enviado = 1,
+                     data_bloqueio_previsto = CURRENT_DATE + INTERVAL '8 days'
+                 WHERE COD_EMP = $1`,
                 [empresa.cod_emp]
             );
 
             const dataBloqueio = new Date();
-            dataBloqueio.setDate(dataBloqueio.getDate() + (15 - diasAtraso));
+            dataBloqueio.setDate(
+                dataBloqueio.getDate() + (15 - diasAtraso)
+            );
 
             return res.json({
                 cadastrada: true,
+                ativo: true,
                 bloqueado: false,
                 motivo: 'AVISO_AMARELO',
                 nivel_aviso: 1,
@@ -784,18 +1003,25 @@ app.get('/empresa/:cnpj/status-bloqueio', async (req, res) => {
             });
         }
 
-        // Dias 8-14: Aviso vermelho
+        // DIAS 8 A 14: AVISO VERMELHO
         if (diasAtraso >= 8 && diasAtraso <= 14) {
             await pool.query(
-                'UPDATE EMPRESAS SET data_ultimo_aviso = CURRENT_DATE, dias_aviso_enviado = 2, data_bloqueio_previsto = CURRENT_DATE + INTERVAL \'1 day\' WHERE COD_EMP = $1',
+                `UPDATE EMPRESAS
+                 SET data_ultimo_aviso = CURRENT_DATE,
+                     dias_aviso_enviado = 2,
+                     data_bloqueio_previsto = CURRENT_DATE + INTERVAL '1 day'
+                 WHERE COD_EMP = $1`,
                 [empresa.cod_emp]
             );
 
             const dataBloqueio = new Date();
-            dataBloqueio.setDate(dataBloqueio.getDate() + (15 - diasAtraso));
+            dataBloqueio.setDate(
+                dataBloqueio.getDate() + (15 - diasAtraso)
+            );
 
             return res.json({
                 cadastrada: true,
+                ativo: true,
                 bloqueado: false,
                 motivo: 'AVISO_VERMELHO',
                 nivel_aviso: 2,
@@ -805,26 +1031,32 @@ app.get('/empresa/:cnpj/status-bloqueio', async (req, res) => {
             });
         }
 
-        // Dias >= 15: BLOQUEIO EFETIVO
+        // 15 DIAS OU MAIS: BLOQUEIO AUTOMÁTICO
         if (diasAtraso >= 15) {
             await pool.query(
-                'UPDATE EMPRESAS SET BLOQUEADO = TRUE, MOTIVO_BLOQUEIO = $1 WHERE COD_EMP = $2',
+                `UPDATE EMPRESAS
+                 SET BLOQUEADO = TRUE,
+                     MOTIVO_BLOQUEIO = $1
+                 WHERE COD_EMP = $2
+                   AND ATIVO = TRUE`,
                 ['BLOQUEIO_AUTOMATICO_15_DIAS', empresa.cod_emp]
             );
 
             return res.json({
                 cadastrada: true,
+                ativo: true,
                 bloqueado: true,
                 motivo: 'BLOQUEIO_AUTOMATICO',
                 nivel_aviso: 3,
                 dias_atraso: diasAtraso,
                 bloqueio_manual: false,
-                parcelas_vencidas: parcelasResult.rows[0].total
+                parcelas_vencidas: totalParcelasAtrasadas
             });
         }
 
         return res.json({
             cadastrada: true,
+            ativo: true,
             bloqueado: false,
             motivo: 'VERIFICADO',
             nivel_aviso: 0,
@@ -834,7 +1066,96 @@ app.get('/empresa/:cnpj/status-bloqueio', async (req, res) => {
 
     } catch (error) {
         console.error('Erro ao verificar status:', error);
-        res.status(500).json({ erro: 'Erro ao verificar status' });
+
+        res.status(500).json({
+            erro: 'Erro ao verificar status'
+        });
+    }
+});
+
+// =============================================
+// ROTA: DESATIVAR EMPRESA
+// =============================================
+
+app.post('/empresa/:cnpj/desativar', authOuSenha, async (req, res) => {
+    const cnpj = limparCnpj(req.params.cnpj);
+    const cnpjFormatado = formatarCnpj(cnpj);
+
+    try {
+        const result = await pool.query(
+            `UPDATE EMPRESAS
+             SET ATIVO = FALSE,
+                 BLOQUEADO = TRUE,
+                 MOTIVO_BLOQUEIO = 'EMPRESA_INATIVA'
+             WHERE CNPJ = $1
+             RETURNING COD_EMP`,
+            [cnpjFormatado]
+        );
+
+        if (result.rowCount === 0) {
+            return res.status(404).json({
+                erro: 'Empresa não encontrada.'
+            });
+        }
+
+        console.log(`Empresa ${cnpj} desativada.`);
+
+        res.json({
+            sucesso: true,
+            ativo: false,
+            bloqueado: true,
+            mensagem: 'Empresa desativada com sucesso.'
+        });
+
+    } catch (error) {
+        console.error('Erro ao desativar empresa:', error);
+
+        res.status(500).json({
+            erro: 'Erro ao desativar empresa.'
+        });
+    }
+});
+
+// =============================================
+// ROTA: REATIVAR EMPRESA
+// =============================================
+
+app.post('/empresa/:cnpj/reativar', authOuSenha, async (req, res) => {
+    const cnpj = limparCnpj(req.params.cnpj);
+    const cnpjFormatado = formatarCnpj(cnpj);
+
+    try {
+        const result = await pool.query(
+            `UPDATE EMPRESAS
+             SET ATIVO = TRUE,
+                 BLOQUEADO = TRUE,
+                 MOTIVO_BLOQUEIO = 'REATIVADA_AGUARDANDO_LIBERACAO'
+             WHERE CNPJ = $1
+             RETURNING COD_EMP`,
+            [cnpjFormatado]
+        );
+
+        if (result.rowCount === 0) {
+            return res.status(404).json({
+                erro: 'Empresa não encontrada.'
+            });
+        }
+
+        console.log(`Empresa ${cnpj} reativada, aguardando liberação.`);
+
+        res.json({
+            sucesso: true,
+            ativo: true,
+            bloqueado: true,
+            mensagem: 'Empresa reativada. Agora você pode desbloqueá-la.'
+        });
+
+    } catch (error) {
+        console.error('Erro ao reativar empresa:', error);
+
+        res.status(500).json({
+            erro: 'Erro ao reativar empresa.'
+        });
     }
 });
 
