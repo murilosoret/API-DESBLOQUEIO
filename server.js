@@ -738,6 +738,77 @@ app.post('/gerar-parcelas/:cnpj', authOuSenha, async (req, res) => {
 });
 
 // =============================================
+// ROTA: EXCLUIR PARCELA PENDENTE
+// =============================================
+
+app.delete('/excluir-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
+    const cnpj = limparCnpj(req.params.cnpj);
+    const cnpjFormatado = formatarCnpj(cnpj);
+    const numero = parseInt(req.params.numero);
+
+    if (!Number.isInteger(numero) || numero <= 0) {
+        return res.status(400).json({
+            sucesso: false,
+            erro: 'Número da parcela inválido.'
+        });
+    }
+
+    try {
+        // Localizar empresa
+        const empresaResult = await pool.query(
+            `SELECT COD_EMP
+             FROM EMPRESAS
+             WHERE CNPJ = $1`,
+            [cnpjFormatado]
+        );
+
+        if (empresaResult.rows.length === 0) {
+            return res.status(404).json({
+                sucesso: false,
+                erro: 'Empresa não encontrada.'
+            });
+        }
+
+        const codEmp = empresaResult.rows[0].cod_emp;
+
+        // Excluir somente se a parcela ainda não estiver paga
+        const result = await pool.query(
+            `DELETE FROM PARCELAS
+             WHERE COD_EMP = $1
+               AND NUMERO_PARCELA = $2
+               AND PAGO = FALSE
+             RETURNING NUMERO_PARCELA`,
+            [codEmp, numero]
+        );
+
+        if (result.rowCount === 0) {
+            return res.status(403).json({
+                sucesso: false,
+                erro: 'Parcela não encontrada ou já paga. Somente parcelas pendentes podem ser excluídas.'
+            });
+        }
+
+        console.log(
+            `Parcela ${numero} da empresa ${cnpj} excluída com sucesso.`
+        );
+
+        return res.json({
+            sucesso: true,
+            mensagem: `Parcela ${numero} excluída com sucesso.`
+        });
+
+    } catch (error) {
+        console.error('Erro ao excluir parcela:', error);
+
+        return res.status(500).json({
+            sucesso: false,
+            erro: 'Erro interno ao excluir parcela.',
+            detalhe: error.message
+        });
+    }
+});
+
+// =============================================
 // ROTA: ALTERNAR BLOQUEIO MANUAL (Toggle)
 // =============================================
 
@@ -786,8 +857,7 @@ app.post('/empresa/:cnpj/toggle-bloqueio', authOuSenha, async (req, res) => {
         );
 
         console.log(
-            `Empresa ${cnpj} - Bloqueio manual: ${
-                novoBloqueio ? 'BLOQUEADA' : 'DESBLOQUEADA'
+            `Empresa ${cnpj} - Bloqueio manual: ${novoBloqueio ? 'BLOQUEADA' : 'DESBLOQUEADA'
             }`
         );
 
