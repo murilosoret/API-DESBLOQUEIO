@@ -206,7 +206,7 @@ app.post('/registrar', async (req, res) => {
                 nomeFantasiaFinal,
                 email || null,
                 telefone || null,
-                plano || 'MENSAL',
+                plano || 'AXIOM_START',
                 valor_mensal || 130.00
             ]
         );
