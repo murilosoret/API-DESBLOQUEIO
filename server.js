@@ -1572,59 +1572,127 @@ app.post('/login', loginLimiter, async (req, res) => {
     const { usuario, senha, tipo } = req.body;
 
     if (!usuario || !senha) {
-        return res.status(400).json({ erro: 'Usuário e senha são obrigatórios' });
+        return res.status(400).json({
+            erro: 'Usuário/e-mail e senha são obrigatórios'
+        });
     }
 
-    // Por enquanto só admin
+    // Login de responsável da empresa
     if (tipo === 'cliente') {
-        return res.status(501).json({ erro: 'Área do cliente ainda não disponível' });
+        try {
+            const resultado = await pool.query(
+                `SELECT
+                    R.COD_RESPONSAVEL,
+                    R.COD_EMP,
+                    R.USUARIO,
+                    R.EMAIL,
+                    R.CARGO,
+                    R.SENHA_HASH,
+                    E.NOME_FANTASIA
+                 FROM RESPONSAVEIS R
+                 JOIN EMPRESAS E ON E.COD_EMP = R.COD_EMP
+                 WHERE (
+                     LOWER(R.USUARIO) = LOWER($1)
+                     OR LOWER(R.EMAIL) = LOWER($1)
+                 )
+                   AND R.ATIVO = TRUE
+                   AND E.ATIVO = TRUE`,
+                [usuario.trim()]
+            );
+
+            let responsavel = null;
+
+            for (const candidato of resultado.rows) {
+                if (await bcrypt.compare(senha, candidato.senha_hash)) {
+                    responsavel = candidato;
+                    break;
+                }
+            }
+
+            if (!responsavel) {
+                return res.status(401).json({
+                    erro: 'Usuário/e-mail ou senha inválidos'
+                });
+            }
+
+            const token = jwt.sign(
+                {
+                    id: responsavel.cod_responsavel,
+                    usuario: responsavel.usuario,
+                    role: 'cliente',
+                    cod_emp: responsavel.cod_emp
+                },
+                process.env.JWT_SECRET,
+                { expiresIn: '8h' }
+            );
+
+            return res.json({
+                token,
+                user: {
+                    id: responsavel.cod_responsavel,
+                    usuario: responsavel.usuario,
+                    nome: responsavel.usuario,
+                    email: responsavel.email,
+                    cargo: responsavel.cargo,
+                    empresa_id: responsavel.cod_emp,
+                    empresa: responsavel.nome_fantasia
+                }
+            });
+        } catch (error) {
+            console.error('Erro no login do cliente:', error);
+            return res.status(500).json({
+                erro: 'Erro interno no login do cliente'
+            });
+        }
     }
 
+    // Login administrativo
     try {
-        const r = await pool.query(
+        const resultado = await pool.query(
             'SELECT * FROM usuarios_admin WHERE usuario = $1 AND ativo = TRUE',
             [usuario]
         );
 
-        if (r.rows.length === 0) {
-            console.log(`❌ Login falhou - usuário não encontrado: ${usuario}`);
-            return res.status(401).json({ erro: 'Usuário ou senha inválidos' });
+        if (resultado.rows.length === 0) {
+            return res.status(401).json({
+                erro: 'Usuário ou senha inválidos'
+            });
         }
 
-        const u = r.rows[0];
-        const ok = await bcrypt.compare(senha, u.senha_hash);
+        const admin = resultado.rows[0];
+        const senhaValida = await bcrypt.compare(senha, admin.senha_hash);
 
-        if (!ok) {
-            console.log(`❌ Login falhou - senha inválida: ${usuario}`);
-            return res.status(401).json({ erro: 'Usuário ou senha inválidos' });
+        if (!senhaValida) {
+            return res.status(401).json({
+                erro: 'Usuário ou senha inválidos'
+            });
         }
 
         const token = jwt.sign(
             {
-                id: u.cod_admin,
-                usuario: u.usuario,
-                nome: u.nome,
-                role: u.role
+                id: admin.cod_admin,
+                usuario: admin.usuario,
+                nome: admin.nome,
+                role: admin.role
             },
             process.env.JWT_SECRET,
             { expiresIn: '8h' }
         );
 
-        console.log(`✅ Login OK: ${usuario} (${u.role})`);
-
-        res.json({
+        return res.json({
             token,
             user: {
-                id: u.cod_admin,
-                usuario: u.usuario,
-                nome: u.nome,
-                role: u.role
+                id: admin.cod_admin,
+                usuario: admin.usuario,
+                nome: admin.nome,
+                role: admin.role
             }
         });
-
     } catch (error) {
         console.error('Erro no login:', error);
-        res.status(500).json({ erro: 'Erro interno no login' });
+        return res.status(500).json({
+            erro: 'Erro interno no login'
+        });
     }
 });
 
