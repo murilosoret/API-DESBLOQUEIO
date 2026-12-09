@@ -2228,13 +2228,10 @@ app.delete(
 // =============================================
 
 app.post('/cliente/selecionar-empresa', auth, async (req, res) => {
-    if (
-        req.user?.role !== 'cliente' ||
-        req.user?.selecao_empresa !== true
-    ) {
-        return res.status(403).json({
-            erro: 'Faça login novamente para escolher uma empresa.'
-        });
+    // Aceita tanto o token temporário do primeiro login quanto o token normal
+    // de cliente, para permitir trocar de empresa durante a sessão.
+    if (req.user?.role !== 'cliente') {
+        return res.status(403).json({ erro: 'Acesso permitido somente para clientes.' });
     }
 
     const codEmp = Number(req.body?.cod_emp);
