@@ -2644,7 +2644,6 @@ app.get('/cliente/termos/status', auth, async (req, res) => {
               AND A.COD_EMP = $1
               AND A.ACEITO = TRUE
              WHERE T.ATIVO = TRUE
-               AND T.DATA_VIGENCIA <= CURRENT_DATE
              ORDER BY T.DATA_VIGENCIA DESC
              LIMIT 1`,
             [codEmp]
@@ -2729,7 +2728,6 @@ app.post('/cliente/termos/aceitar', auth, async (req, res) => {
             `SELECT ID, VERSAO
              FROM TERMOS_VERSOES
              WHERE ATIVO = TRUE
-               AND DATA_VIGENCIA <= CURRENT_DATE
              ORDER BY DATA_VIGENCIA DESC
              LIMIT 1`
         );
