@@ -1118,17 +1118,18 @@ app.get('/cliente/parcelas', auth, async (req, res) => {
     try {
         const empresaResult = await pool.query(
             `SELECT
-                CNPJ AS cnpj,
-                NOME_FANTASIA AS nome,
-                RAZAO_SOCIAL AS razao_social,
-                EMAIL AS email,
-                TELEFONE AS telefone,
-                PLANO AS plano,
-                VALOR_MENSAL AS valor_mensal,
-                DATA_CADASTRO AS data_cadastro,
-                ATIVO AS ativo
-             FROM EMPRESAS
-             WHERE COD_EMP = $1`,
+      CNPJ AS cnpj,
+      NOME_FANTASIA AS nome,
+      RAZAO_SOCIAL AS razao_social,
+      EMAIL AS email,
+      TELEFONE AS telefone,
+      PLANO AS plano,
+      VALOR_MENSAL AS valor_mensal,
+      TEMPO_CONTRATO_MESES AS tempo_contrato_meses,
+      DATA_CADASTRO AS data_cadastro,
+      ATIVO AS ativo
+   FROM EMPRESAS
+   WHERE COD_EMP = $1`,
             [codEmp]
         );
 
