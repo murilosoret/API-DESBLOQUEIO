@@ -2782,4 +2782,83 @@ app.post('/cliente/termos/aceitar', auth, async (req, res) => {
     }
 });
 
+app.post('/admin/empresas/:codEmp/acessar-portal', auth, async (req, res) => {
+    if (req.user?.role !== 'admin') {
+        return res.status(403).json({ erro: 'Acesso permitido somente para administradores.' });
+    }
+
+    const codEmp = Number(req.params.codEmp);
+    if (!Number.isInteger(codEmp) || codEmp <= 0) {
+        return res.status(400).json({ erro: 'Código da empresa inválido.' });
+    }
+
+    try {
+        const resultado = await pool.query(
+            `SELECT
+                E.COD_EMP AS cod_emp,
+                E.CNPJ AS cnpj,
+                E.NOME_FANTASIA AS nome_fantasia,
+                E.PLANO AS plano,
+                R.COD_RESPONSAVEL AS cod_responsavel,
+                R.USUARIO AS usuario,
+                R.EMAIL AS email,
+                RE.CARGO AS cargo
+             FROM RESPONSAVEL_EMPRESAS RE
+             JOIN RESPONSAVEIS R ON R.COD_RESPONSAVEL = RE.COD_RESPONSAVEL
+             JOIN EMPRESAS E ON E.COD_EMP = RE.COD_EMP
+             WHERE E.COD_EMP = $1
+               AND E.ATIVO = TRUE
+               AND R.ATIVO = TRUE
+               AND RE.ATIVO = TRUE
+             ORDER BY
+               CASE WHEN LOWER(RE.CARGO) = 'administrador' THEN 0 ELSE 1 END,
+               R.COD_RESPONSAVEL
+             LIMIT 1`,
+            [codEmp]
+        );
+
+        if (!resultado.rowCount) {
+            return res.status(404).json({
+                erro: 'Não há responsável ativo vinculado a esta empresa.'
+            });
+        }
+
+        const acesso = resultado.rows[0];
+        const token = jwt.sign(
+            {
+                id: acesso.cod_responsavel,
+                usuario: acesso.usuario,
+                role: 'cliente',
+                cod_emp: acesso.cod_emp,
+                admin_impersonacao: true,
+                admin_id: req.user.id
+            },
+            process.env.JWT_SECRET,
+            { expiresIn: '30m' }
+        );
+
+        console.info(
+            `Admin ${req.user.id} acessou o portal da empresa ${acesso.cod_emp} (${req.ip})`
+        );
+
+        return res.json({
+            token,
+            user: {
+                id: acesso.cod_responsavel,
+                usuario: acesso.usuario,
+                email: acesso.email
+            },
+            empresa: {
+                cod_emp: acesso.cod_emp,
+                cnpj: acesso.cnpj,
+                nome_fantasia: acesso.nome_fantasia,
+                plano: acesso.plano
+            }
+        });
+    } catch (error) {
+        console.error('Erro ao gerar acesso ao portal:', error);
+        return res.status(500).json({ erro: 'Não foi possível acessar o portal da empresa.' });
+    }
+});
+
 
