@@ -1863,3 +1863,439 @@ app.post('/licencas/gerar', authOuSenha, async (req, res) => {
         res.status(500).json({ erro: 'Erro ao gerar licença', detalhe: error.message });
     }
 });
+
+// =============================================
+// PROTEÇÃO DAS ROTAS DE RESPONSÁVEIS
+// =============================================
+
+function exigirAdminResponsaveis(req, res, next) {
+    const usandoSenhaLegada =
+        req.headers['x-senha'] === SENHA_ADMIN;
+
+    if (usandoSenhaLegada) {
+        return next();
+    }
+
+    if (!req.user || req.user.role !== 'admin') {
+        return res.status(403).json({
+            erro: 'Acesso permitido somente para administradores.'
+        });
+    }
+
+    next();
+}
+
+
+// =============================================
+// 1. LISTAR RESPONSÁVEIS DE UMA EMPRESA
+// GET /empresas/:codEmp/responsaveis
+// =============================================
+
+app.get(
+    '/empresas/:codEmp/responsaveis',
+    authOuSenha,
+    exigirAdminResponsaveis,
+    async (req, res) => {
+        const codEmp = Number(req.params.codEmp);
+
+        if (!Number.isInteger(codEmp) || codEmp <= 0) {
+            return res.status(400).json({
+                erro: 'COD_EMP inválido.'
+            });
+        }
+
+        try {
+            const result = await pool.query(
+                `SELECT
+                    R.COD_RESPONSAVEL,
+                    R.USUARIO,
+                    R.EMAIL,
+                    RE.CARGO,
+                    RE.ATIVO,
+                    RE.CRIADO_EM
+                 FROM RESPONSAVEL_EMPRESAS RE
+                 JOIN RESPONSAVEIS R
+                   ON R.COD_RESPONSAVEL = RE.COD_RESPONSAVEL
+                 WHERE RE.COD_EMP = $1
+                 ORDER BY R.USUARIO`,
+                [codEmp]
+            );
+
+            return res.json({
+                responsaveis: result.rows
+            });
+
+        } catch (error) {
+            console.error('Erro ao listar responsáveis:', error);
+
+            return res.status(500).json({
+                erro: 'Erro ao listar responsáveis.'
+            });
+        }
+    }
+);
+
+
+// =============================================
+// 2. LISTAR RESPONSÁVEIS DISPONÍVEIS
+// GET /responsaveis/disponiveis?cod_emp=1
+// =============================================
+
+app.get(
+    '/responsaveis/disponiveis',
+    authOuSenha,
+    exigirAdminResponsaveis,
+    async (req, res) => {
+        const codEmp = Number(req.query.cod_emp);
+
+        if (!Number.isInteger(codEmp) || codEmp <= 0) {
+            return res.status(400).json({
+                erro: 'COD_EMP inválido.'
+            });
+        }
+
+        try {
+            const result = await pool.query(
+                `SELECT
+                    R.COD_RESPONSAVEL,
+                    R.USUARIO,
+                    R.EMAIL
+                 FROM RESPONSAVEIS R
+                 WHERE R.ATIVO = TRUE
+                   AND NOT EXISTS (
+                       SELECT 1
+                       FROM RESPONSAVEL_EMPRESAS RE
+                       WHERE RE.COD_RESPONSAVEL = R.COD_RESPONSAVEL
+                         AND RE.COD_EMP = $1
+                   )
+                 ORDER BY R.USUARIO`,
+                [codEmp]
+            );
+
+            return res.json({
+                responsaveis: result.rows
+            });
+
+        } catch (error) {
+            console.error('Erro ao listar responsáveis disponíveis:', error);
+
+            return res.status(500).json({
+                erro: 'Erro ao listar responsáveis disponíveis.'
+            });
+        }
+    }
+);
+
+
+// =============================================
+// 3. VINCULAR RESPONSÁVEL A OUTRA EMPRESA
+// POST /responsaveis/:id/empresas
+// =============================================
+
+app.post(
+    '/responsaveis/:id/empresas',
+    authOuSenha,
+    exigirAdminResponsaveis,
+    async (req, res) => {
+        const codResponsavel = Number(req.params.id);
+        const codEmp = Number(req.body?.cod_emp);
+        const cargo = String(req.body?.cargo || '').trim();
+
+        if (
+            !Number.isInteger(codResponsavel) ||
+            codResponsavel <= 0 ||
+            !Number.isInteger(codEmp) ||
+            codEmp <= 0
+        ) {
+            return res.status(400).json({
+                erro: 'Responsável ou empresa inválidos.'
+            });
+        }
+
+        try {
+            const result = await pool.query(
+                `INSERT INTO RESPONSAVEL_EMPRESAS
+                    (COD_RESPONSAVEL, COD_EMP, CARGO, ATIVO)
+                 SELECT
+                    R.COD_RESPONSAVEL,
+                    E.COD_EMP,
+                    $3,
+                    TRUE
+                 FROM RESPONSAVEIS R
+                 CROSS JOIN EMPRESAS E
+                 WHERE R.COD_RESPONSAVEL = $1
+                   AND R.ATIVO = TRUE
+                   AND E.COD_EMP = $2
+                   AND E.ATIVO = TRUE
+                 ON CONFLICT (COD_RESPONSAVEL, COD_EMP)
+                 DO UPDATE SET
+                    CARGO = EXCLUDED.CARGO,
+                    ATIVO = TRUE
+                 RETURNING
+                    COD_RESPONSAVEL,
+                    COD_EMP,
+                    CARGO,
+                    ATIVO`,
+                [codResponsavel, codEmp, cargo]
+            );
+
+            if (!result.rowCount) {
+                return res.status(404).json({
+                    erro: 'Responsável ou empresa não encontrados/ativos.'
+                });
+            }
+
+            return res.status(201).json({
+                sucesso: true,
+                vinculo: result.rows[0]
+            });
+
+        } catch (error) {
+            console.error('Erro ao vincular responsável:', error);
+
+            return res.status(500).json({
+                erro: 'Erro ao vincular responsável.'
+            });
+        }
+    }
+);
+
+
+// =============================================
+// 4. EDITAR RESPONSÁVEL E SEU VÍNCULO
+// PUT /responsaveis/:id/empresas/:codEmp
+// =============================================
+
+app.put(
+    '/responsaveis/:id/empresas/:codEmp',
+    authOuSenha,
+    exigirAdminResponsaveis,
+    async (req, res) => {
+        const codResponsavel = Number(req.params.id);
+        const codEmp = Number(req.params.codEmp);
+
+        const { usuario, email, cargo, senha } = req.body || {};
+
+        if (
+            !Number.isInteger(codResponsavel) ||
+            codResponsavel <= 0 ||
+            !Number.isInteger(codEmp) ||
+            codEmp <= 0 ||
+            !usuario?.trim() ||
+            !email?.trim() ||
+            !cargo?.trim()
+        ) {
+            return res.status(400).json({
+                erro: 'Informe usuário, e-mail e cargo válidos.'
+            });
+        }
+
+        const client = await pool.connect();
+
+        try {
+            await client.query('BEGIN');
+
+            const conta = await client.query(
+                `UPDATE RESPONSAVEIS
+                 SET
+                    USUARIO = $1,
+                    EMAIL = $2,
+                    SENHA_HASH = COALESCE($3, SENHA_HASH)
+                 WHERE COD_RESPONSAVEL = $4
+                   AND ATIVO = TRUE
+                 RETURNING COD_RESPONSAVEL, USUARIO, EMAIL`,
+                [
+                    usuario.trim(),
+                    email.trim().toLowerCase(),
+                    senha ? await bcrypt.hash(senha, 12) : null,
+                    codResponsavel
+                ]
+            );
+
+            if (!conta.rowCount) {
+                await client.query('ROLLBACK');
+
+                return res.status(404).json({
+                    erro: 'Responsável não encontrado.'
+                });
+            }
+
+            const vinculo = await client.query(
+                `UPDATE RESPONSAVEL_EMPRESAS
+                 SET CARGO = $1
+                 WHERE COD_RESPONSAVEL = $2
+                   AND COD_EMP = $3
+                   AND ATIVO = TRUE
+                 RETURNING COD_RESPONSAVEL, COD_EMP, CARGO, ATIVO`,
+                [cargo.trim(), codResponsavel, codEmp]
+            );
+
+            if (!vinculo.rowCount) {
+                await client.query('ROLLBACK');
+
+                return res.status(404).json({
+                    erro: 'Vínculo do responsável com esta empresa não encontrado.'
+                });
+            }
+
+            await client.query('COMMIT');
+
+            return res.json({
+                sucesso: true,
+                responsavel: conta.rows[0],
+                vinculo: vinculo.rows[0]
+            });
+
+        } catch (error) {
+            await client.query('ROLLBACK');
+
+            if (error.code === '23505') {
+                return res.status(409).json({
+                    erro: 'Já existe uma conta com esse usuário ou e-mail.'
+                });
+            }
+
+            console.error('Erro ao editar responsável:', error);
+
+            return res.status(500).json({
+                erro: 'Erro ao editar responsável.'
+            });
+
+        } finally {
+            client.release();
+        }
+    }
+);
+
+
+// =============================================
+// 5. REMOVER VÍNCULO DO RESPONSÁVEL
+// DELETE /responsaveis/:id/empresas/:codEmp
+// =============================================
+
+app.delete(
+    '/responsaveis/:id/empresas/:codEmp',
+    authOuSenha,
+    exigirAdminResponsaveis,
+    async (req, res) => {
+        const codResponsavel = Number(req.params.id);
+        const codEmp = Number(req.params.codEmp);
+
+        if (
+            !Number.isInteger(codResponsavel) ||
+            codResponsavel <= 0 ||
+            !Number.isInteger(codEmp) ||
+            codEmp <= 0
+        ) {
+            return res.status(400).json({
+                erro: 'Responsável ou empresa inválidos.'
+            });
+        }
+
+        try {
+            const result = await pool.query(
+                `DELETE FROM RESPONSAVEL_EMPRESAS
+                 WHERE COD_RESPONSAVEL = $1
+                   AND COD_EMP = $2`,
+                [codResponsavel, codEmp]
+            );
+
+            if (!result.rowCount) {
+                return res.status(404).json({
+                    erro: 'Vínculo não encontrado.'
+                });
+            }
+
+            return res.json({
+                sucesso: true,
+                mensagem: 'Acesso à empresa removido com sucesso.'
+            });
+
+        } catch (error) {
+            console.error('Erro ao remover vínculo:', error);
+
+            return res.status(500).json({
+                erro: 'Erro ao remover vínculo.'
+            });
+        }
+    }
+);
+
+
+// =============================================
+// 6. SELECIONAR EMPRESA DO CLIENTE
+// POST /cliente/selecionar-empresa
+// =============================================
+
+app.post('/cliente/selecionar-empresa', auth, async (req, res) => {
+    if (
+        req.user?.role !== 'cliente' ||
+        req.user?.selecao_empresa !== true
+    ) {
+        return res.status(403).json({
+            erro: 'Faça login novamente para escolher uma empresa.'
+        });
+    }
+
+    const codEmp = Number(req.body?.cod_emp);
+
+    if (!Number.isInteger(codEmp) || codEmp <= 0) {
+        return res.status(400).json({
+            erro: 'Empresa inválida.'
+        });
+    }
+
+    try {
+        const result = await pool.query(
+            `SELECT
+                E.COD_EMP AS cod_emp,
+                E.NOME_FANTASIA AS nome_fantasia,
+                E.CNPJ AS cnpj,
+                RE.CARGO AS cargo,
+                E.PLANO AS plano
+             FROM RESPONSAVEL_EMPRESAS RE
+             JOIN EMPRESAS E
+               ON E.COD_EMP = RE.COD_EMP
+             WHERE RE.COD_RESPONSAVEL = $1
+               AND RE.COD_EMP = $2
+               AND RE.ATIVO = TRUE
+               AND E.ATIVO = TRUE`,
+            [req.user.id, codEmp]
+        );
+
+        if (!result.rowCount) {
+            return res.status(403).json({
+                erro: 'Este responsável não tem acesso a essa empresa.'
+            });
+        }
+
+        const empresa = result.rows[0];
+
+        const token = jwt.sign(
+            {
+                id: req.user.id,
+                usuario: req.user.usuario,
+                role: 'cliente',
+                cod_emp: empresa.cod_emp
+            },
+            process.env.JWT_SECRET,
+            { expiresIn: '8h' }
+        );
+
+        return res.json({
+            token,
+            user: {
+                id: req.user.id,
+                usuario: req.user.usuario
+            },
+            empresa
+        });
+
+    } catch (error) {
+        console.error('Erro ao selecionar empresa:', error);
+
+        return res.status(500).json({
+            erro: 'Erro ao selecionar empresa.'
+        });
+    }
+});
