@@ -1,4 +1,4 @@
-const express = require('express');
+﻿const express = require('express');
 const { Pool } = require('pg');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
@@ -50,6 +50,17 @@ pool.connect((err, client, release) => {
 });
 
 // =============================================
+// CONFIGURAÇÃO PADRÃO DE JUROS E MULTA
+// VÁLIDA PARA TODAS AS EMPRESAS
+// =============================================
+
+const CONFIG_ENCARGOS = {
+    DATA_INICIO: '2027-01-01',
+    MULTA_PERCENTUAL: 2,
+    JUROS_MENSAL: 1
+};
+
+// =============================================
 // FUNÇÕES AUXILIARES
 // =============================================
 function limparCnpj(cnpj) {
@@ -72,6 +83,49 @@ function formatarCnpj(cnpj) {
     const quinto = limpo.substring(12, 14);
 
     return `${primeiro}.${segundo}.${terceiro}/${quarto}-${quinto}`;
+}
+
+async function atualizarEncargosParcelas(codEmp) {
+    const result = await pool.query(
+        `UPDATE PARCELAS P
+         SET
+            MULTA = ROUND(
+                P.VALOR * $2 / 100.0,
+                2
+            ),
+
+            JUROS = ROUND(
+                P.VALOR * $3 / 100.0 *
+                (CURRENT_DATE - P.DATA_VENCIMENTO) / 30.0,
+                2
+            )
+
+         WHERE P.COD_EMP = $1
+           AND P.PAGO = FALSE
+           AND P.DATA_VENCIMENTO < CURRENT_DATE
+           AND P.DATA_VENCIMENTO >= $4::DATE
+
+           AND EXISTS (
+               SELECT 1
+               FROM ACEITES_TERMOS A
+               JOIN TERMOS_VERSOES T
+                 ON T.ID = A.ID_TERMO
+               WHERE A.COD_EMP = P.COD_EMP
+                 AND A.ACEITO = TRUE
+                 AND A.ACEITO_EM::DATE <= P.DATA_VENCIMENTO
+                 AND T.DATA_VIGENCIA <= P.DATA_VENCIMENTO
+           )
+
+         RETURNING P.NUMERO_PARCELA`,
+        [
+            codEmp,
+            CONFIG_ENCARGOS.MULTA_PERCENTUAL,
+            CONFIG_ENCARGOS.JUROS_MENSAL,
+            CONFIG_ENCARGOS.DATA_INICIO
+        ]
+    );
+
+    return result.rowCount;
 }
 
 // =============================================
@@ -114,6 +168,7 @@ function authOuSenha(req, res, next) {
 }
 
 // =============================================
+// Cadastra uma empresa e informa sua situação atual no sistema.
 // ROTA: REGISTRAR EMPRESA
 // =============================================
 app.post('/registrar', async (req, res) => {
@@ -237,8 +292,10 @@ app.post('/registrar', async (req, res) => {
 });
 
 // =============================================
+// Atualiza o valor e o vencimento de uma parcela ainda não paga.
 // ROTA: EDITAR PARCELA
 // =============================================
+
 app.put('/editar-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
     const cnpj = limparCnpj(req.params.cnpj);
     const cnpjFormatado = formatarCnpj(cnpj);
@@ -276,6 +333,8 @@ app.put('/editar-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
             `UPDATE PARCELAS
              SET VALOR = $1,
                  DATA_VENCIMENTO = $2,
+                 JUROS = 0,
+                 MULTA = 0,
                  STATUS = CASE
                      WHEN $2::DATE < CURRENT_DATE THEN 'ATRASADA'
                      ELSE 'PENDENTE'
@@ -293,7 +352,7 @@ app.put('/editar-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
             });
         }
 
-        res.json({
+        return res.json({
             sucesso: true,
             mensagem: 'Parcela atualizada com sucesso.'
         });
@@ -301,15 +360,15 @@ app.put('/editar-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
     } catch (error) {
         console.error('Erro ao editar parcela:', error);
 
-        res.status(500).json({
+        return res.status(500).json({
             erro: 'Erro ao editar parcela.',
             detalhe: error.message
         });
     }
 });
 
-
 // =============================================
+// Consulta se a empresa está ativa, bloqueada ou possui parcelas vencidas.
 // ROTA: VERIFICAR SE ESTÁ LIBERADO
 // =============================================
 app.get('/verificar/:cnpj', async (req, res) => {
@@ -379,6 +438,7 @@ app.get('/verificar/:cnpj', async (req, res) => {
 });
 
 // =============================================
+// Lista as empresas cadastradas e um resumo das parcelas de cada uma.
 // ROTA: LISTAR TODAS EMPRESAS (ADMIN)
 // =============================================
 
@@ -457,6 +517,7 @@ app.get('/empresas', authOuSenha, async (req, res) => {
 });
 
 // =============================================
+// Atualiza os dados cadastrais e comerciais de uma empresa.
 // ROTA: EDITAR DADOS DA EMPRESA
 // =============================================
 app.put('/empresa/:cnpj/dados', authOuSenha, async (req, res) => {
@@ -557,8 +618,10 @@ app.put('/empresa/:cnpj/dados', authOuSenha, async (req, res) => {
 
 
 // =============================================
+// Retorna todas as parcelas vinculadas à empresa informada.
 // ROTA: LISTAR PARCELAS DE UMA EMPRESA
 // =============================================
+
 
 app.get('/parcelas/:cnpj', authOuSenha, async (req, res) => {
     const cnpj = limparCnpj(req.params.cnpj);
@@ -578,15 +641,21 @@ app.get('/parcelas/:cnpj', authOuSenha, async (req, res) => {
 
         const codEmp = empresaResult.rows[0].cod_emp;
 
+        // Atualiza multa e juros antes de listar
+        await atualizarEncargosParcelas(codEmp);
+
         const parcelasResult = await pool.query(
             `SELECT
                 NUMERO_PARCELA AS numero_parcela,
                 VALOR::DECIMAL(10,2) AS valor,
+                COALESCE(JUROS, 0)::DECIMAL(10,2) AS juros,
+                COALESCE(MULTA, 0)::DECIMAL(10,2) AS multa,
+                (
+                    VALOR + COALESCE(JUROS, 0) + COALESCE(MULTA, 0)
+                )::DECIMAL(10,2) AS valor_atualizado,
                 DATA_VENCIMENTO AS data_vencimento,
                 DATA_PAGAMENTO AS data_pagamento,
                 PAGO AS pago,
-                JUROS::DECIMAL(10,2) AS juros,
-                MULTA::DECIMAL(10,2) AS multa,
                 FORMA_PAGAMENTO AS forma_pagamento,
                 STATUS AS status,
                 DESCRICAO AS descricao
@@ -596,7 +665,7 @@ app.get('/parcelas/:cnpj', authOuSenha, async (req, res) => {
             [codEmp]
         );
 
-        console.log(`📦 Parcelas encontradas: ${parcelasResult.rows.length}`);
+        console.log(`Parcelas encontradas: ${parcelasResult.rows.length}`);
 
         return res.json({
             parcelas: parcelasResult.rows
@@ -606,12 +675,14 @@ app.get('/parcelas/:cnpj', authOuSenha, async (req, res) => {
         console.error('Erro ao listar parcelas:', error);
 
         return res.status(500).json({
-            erro: 'Erro ao listar parcelas'
+            erro: 'Erro ao listar parcelas',
+            detalhe: error.message
         });
     }
 });
 
 // =============================================
+// Remove o bloqueio da empresa informada.
 // ROTA: LIBERAR EMPRESA
 // =============================================
 
@@ -669,6 +740,7 @@ app.post('/liberar/:cnpj', authOuSenha, async (req, res) => {
 
 
 // =============================================
+// Bloqueia o acesso da empresa ao sistema.
 // ROTA: BLOQUEAR EMPRESA
 // =============================================
 app.delete('/bloquear/:cnpj', authOuSenha, async (req, res) => {
@@ -694,9 +766,9 @@ app.delete('/bloquear/:cnpj', authOuSenha, async (req, res) => {
 });
 
 // =============================================
+// Registra o pagamento de uma parcela.
 // ROTA: DAR BAIXA EM UMA PARCELA
 // =============================================
-
 app.post('/baixar-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
 
     const cnpj = limparCnpj(req.params.cnpj);
@@ -719,12 +791,7 @@ app.post('/baixar-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
         });
     }
 
-    console.log(
-        `Baixar parcela - CNPJ: ${cnpj}, Parcela: ${numero}, Forma: ${forma_pagamento}`
-    );
-
     try {
-
         const empresaResult = await pool.query(
             'SELECT COD_EMP FROM EMPRESAS WHERE CNPJ = $1',
             [cnpjFormatado]
@@ -739,17 +806,29 @@ app.post('/baixar-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
 
         const codEmp = empresaResult.rows[0].cod_emp;
 
+        // Atualiza multa e juros antes da baixa
+        await atualizarEncargosParcelas(codEmp);
+
         const result = await pool.query(
             `UPDATE PARCELAS
              SET
                 PAGO = TRUE,
                 DATA_PAGAMENTO = CURRENT_DATE,
                 FORMA_PAGAMENTO = $1,
+                VALOR_PAGO = ROUND(
+                    VALOR + COALESCE(JUROS, 0) + COALESCE(MULTA, 0),
+                    2
+                ),
                 STATUS = 'PAGA'
              WHERE COD_EMP = $2
                AND NUMERO_PARCELA = $3
                AND PAGO = FALSE
-             RETURNING NUMERO_PARCELA`,
+             RETURNING
+                NUMERO_PARCELA,
+                VALOR,
+                COALESCE(JUROS, 0) AS JUROS,
+                COALESCE(MULTA, 0) AS MULTA,
+                VALOR_PAGO`,
             [forma_pagamento, codEmp, numero]
         );
 
@@ -760,17 +839,25 @@ app.post('/baixar-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
             });
         }
 
+        const parcela = result.rows[0];
+
         console.log(
-            `Parcela ${numero} da empresa ${cnpj} recebeu baixa.`
+            `Parcela ${numero} da empresa ${cnpj} baixada. Valor recebido: R$ ${parcela.valor_pago}`
         );
 
         return res.json({
             sucesso: true,
-            mensagem: 'Baixa realizada com sucesso.'
+            mensagem: 'Baixa realizada com sucesso.',
+            parcela: {
+                numero_parcela: parcela.numero_parcela,
+                valor_original: parcela.valor,
+                juros: parcela.juros,
+                multa: parcela.multa,
+                valor_pago: parcela.valor_pago
+            }
         });
 
     } catch (error) {
-
         console.error('Erro ao dar baixa:', error);
 
         return res.status(500).json({
@@ -781,7 +868,9 @@ app.post('/baixar-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
     }
 });
 
+
 // =============================================
+// Desfaz o registro de pagamento de uma parcela.
 // ROTA: CANCELAR BAIXA DE UMA PARCELA
 // =============================================
 app.post('/cancelar-baixa-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
@@ -826,6 +915,7 @@ app.post('/cancelar-baixa-parcela/:cnpj/:numero', authOuSenha, async (req, res) 
 });
 
 // =============================================
+// Gera parcelas para a empresa conforme os dados enviados.
 // ROTA: GERAR MÚLTIPLAS PARCELAS
 // =============================================
 app.post('/gerar-parcelas/:cnpj', authOuSenha, async (req, res) => {
@@ -893,6 +983,7 @@ app.post('/gerar-parcelas/:cnpj', authOuSenha, async (req, res) => {
 });
 
 // =============================================
+// Exclui uma parcela que ainda não foi paga.
 // ROTA: EXCLUIR PARCELA PENDENTE
 // =============================================
 
@@ -964,6 +1055,7 @@ app.delete('/excluir-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
 });
 
 // =============================================
+// Retorna as parcelas da empresa associada à sessão do cliente.
 // ROTA: LISTAR PARCELAS DO CLIENTE
 // =============================================
 
@@ -1005,19 +1097,29 @@ app.get('/cliente/parcelas', auth, async (req, res) => {
             });
         }
 
+        await atualizarEncargosParcelas(codEmp);
+
         const parcelasResult = await pool.query(
             `SELECT
-                NUMERO_PARCELA AS numero_parcela,
-                VALOR::DECIMAL(10, 2) AS valor,
-                DATA_VENCIMENTO AS data_vencimento,
-                DATA_PAGAMENTO AS data_pagamento,
-                PAGO AS pago,
-                FORMA_PAGAMENTO AS forma_pagamento,
-                STATUS AS status,
-                DESCRICAO AS descricao
-             FROM PARCELAS
-             WHERE COD_EMP = $1
-             ORDER BY NUMERO_PARCELA ASC`,
+    NUMERO_PARCELA AS numero_parcela,
+    VALOR::DECIMAL(10,2) AS valor_original,
+    COALESCE(JUROS, 0)::DECIMAL(10,2) AS juros,
+    COALESCE(MULTA, 0)::DECIMAL(10,2) AS multa,
+
+    (
+        VALOR + COALESCE(JUROS, 0) + COALESCE(MULTA, 0)
+    )::DECIMAL(10,2) AS valor_atualizado,
+
+    DATA_VENCIMENTO AS data_vencimento,
+    DATA_PAGAMENTO AS data_pagamento,
+    PAGO AS pago,
+    FORMA_PAGAMENTO AS forma_pagamento,
+    STATUS AS status,
+    DESCRICAO AS descricao
+
+FROM PARCELAS
+WHERE COD_EMP = $1
+ORDER BY NUMERO_PARCELA ASC`,
             [codEmp]
         );
 
@@ -1036,6 +1138,7 @@ app.get('/cliente/parcelas', auth, async (req, res) => {
 });
 
 // =============================================
+// Alterna o bloqueio manual da empresa entre ativo e inativo.
 // ROTA: ALTERNAR BLOQUEIO MANUAL (Toggle)
 // =============================================
 
@@ -1108,6 +1211,7 @@ app.post('/empresa/:cnpj/toggle-bloqueio', authOuSenha, async (req, res) => {
 
 
 // =============================================
+// Consulta o status de bloqueio considerando a tolerância de 15 dias.
 // ROTA: VERIFICAR BLOQUEIO COM TOLERÂNCIA DE 15 DIAS
 // =============================================
 
@@ -1371,6 +1475,7 @@ app.get('/empresa/:cnpj/status-bloqueio', async (req, res) => {
 });
 
 // =============================================
+// Desativa a empresa sem remover seu cadastro.
 // ROTA: DESATIVAR EMPRESA
 // =============================================
 
@@ -1414,6 +1519,7 @@ app.post('/empresa/:cnpj/desativar', authOuSenha, async (req, res) => {
 });
 
 // =============================================
+// Reativa uma empresa que estava desativada.
 // ROTA: REATIVAR EMPRESA
 // =============================================
 
@@ -1456,6 +1562,7 @@ app.post('/empresa/:cnpj/reativar', authOuSenha, async (req, res) => {
     }
 });
 // =============================================
+// Cria um usuário responsável e vincula-o à empresa informada.
 // ROTA: CADASTRAR RESPONSÁVEL
 // =============================================
 
@@ -1514,6 +1621,7 @@ app.post('/responsaveis', authOuSenha, async (req, res) => {
 });
 
 // =============================================
+// Informa que a API está disponível e apresenta dados básicos do serviço.
 // ROTA INICIAL
 // =============================================
 app.get('/', (req, res) => {
@@ -1649,6 +1757,7 @@ function auth(req, res, next) {
 }
 
 // =============================================
+// Autentica o usuário e retorna os dados da sessão.
 // ROTA: LOGIN
 // =============================================
 app.post('/login', loginLimiter, async (req, res) => {
@@ -1780,6 +1889,7 @@ app.post('/login', loginLimiter, async (req, res) => {
 });
 
 // =============================================
+// Valida o token da sessão e retorna os dados do usuário autenticado.
 // ROTA: VALIDAR TOKEN
 // =============================================
 app.get('/me', auth, async (req, res) => {
@@ -2501,3 +2611,177 @@ app.post('/admin/perfil/senha', auth, exigirAdminPerfil, async (req, res) => {
         return res.status(500).json({ erro: 'Erro ao alterar senha.' });
     }
 });
+
+
+app.get('/cliente/termos/status', auth, async (req, res) => {
+    if (req.user?.role !== 'cliente') {
+        return res.status(403).json({
+            erro: 'Acesso permitido somente para clientes.'
+        });
+    }
+
+    const codResponsavel = Number(req.user.id);
+    const codEmp = Number(req.user.cod_emp);
+
+    if (!codResponsavel || !codEmp) {
+        return res.status(401).json({
+            erro: 'Sessão inválida.'
+        });
+    }
+
+    try {
+        const result = await pool.query(
+            `SELECT
+                T.ID AS id_termo,
+                T.VERSAO AS versao,
+                T.TITULO AS titulo,
+                T.CONTEUDO AS conteudo,
+                T.DATA_VIGENCIA AS data_vigencia,
+                A.ACEITO_EM AS aceito_em
+             FROM TERMOS_VERSOES T
+             LEFT JOIN ACEITES_TERMOS A
+               ON A.ID_TERMO = T.ID
+              AND A.COD_EMP = $1
+              AND A.ACEITO = TRUE
+             WHERE T.ATIVO = TRUE
+               AND T.DATA_VIGENCIA <= CURRENT_DATE
+             ORDER BY T.DATA_VIGENCIA DESC
+             LIMIT 1`,
+            [codEmp]
+        );
+
+        if (!result.rowCount) {
+            return res.json({
+                possui_termo: false,
+                precisa_aceitar: false
+            });
+        }
+
+        const termo = result.rows[0];
+
+        const aceite = await pool.query(
+            `SELECT ID, ACEITO_EM
+             FROM ACEITES_TERMOS
+             WHERE COD_RESPONSAVEL = $1
+               AND COD_EMP = $2
+               AND ID_TERMO = $3
+               AND ACEITO = TRUE`,
+            [codResponsavel, codEmp, termo.id_termo]
+        );
+
+        return res.json({
+            possui_termo: true,
+            precisa_aceitar: aceite.rowCount === 0,
+            termo,
+            aceite: aceite.rows[0] || null
+        });
+
+    } catch (error) {
+        console.error('Erro ao verificar aceite:', error);
+
+        return res.status(500).json({
+            erro: 'Erro ao verificar concordância.'
+        });
+    }
+});
+
+
+
+app.post('/cliente/termos/aceitar', auth, async (req, res) => {
+    if (req.user?.role !== 'cliente') {
+        return res.status(403).json({
+            erro: 'Acesso permitido somente para clientes.'
+        });
+    }
+
+    const codResponsavel = Number(req.user.id);
+    const codEmp = Number(req.user.cod_emp);
+
+    if (!codResponsavel || !codEmp) {
+        return res.status(401).json({
+            erro: 'Sessão inválida.'
+        });
+    }
+
+    const client = await pool.connect();
+
+    try {
+        await client.query('BEGIN');
+
+        const vinculo = await client.query(
+            `SELECT 1
+             FROM RESPONSAVEL_EMPRESAS
+             WHERE COD_RESPONSAVEL = $1
+               AND COD_EMP = $2
+               AND ATIVO = TRUE`,
+            [codResponsavel, codEmp]
+        );
+
+        if (!vinculo.rowCount) {
+            await client.query('ROLLBACK');
+
+            return res.status(403).json({
+                erro: 'Você não possui acesso a esta empresa.'
+            });
+        }
+
+        const termo = await client.query(
+            `SELECT ID, VERSAO
+             FROM TERMOS_VERSOES
+             WHERE ATIVO = TRUE
+               AND DATA_VIGENCIA <= CURRENT_DATE
+             ORDER BY DATA_VIGENCIA DESC
+             LIMIT 1`
+        );
+
+        if (!termo.rowCount) {
+            await client.query('ROLLBACK');
+
+            return res.status(404).json({
+                erro: 'Nenhum termo vigente encontrado.'
+            });
+        }
+
+        const idTermo = termo.rows[0].id;
+
+        const aceite = await client.query(
+            `INSERT INTO ACEITES_TERMOS
+                (COD_RESPONSAVEL, COD_EMP, ID_TERMO,
+                 ACEITO, IP, USER_AGENT)
+             VALUES ($1, $2, $3, TRUE, $4, $5)
+             ON CONFLICT (COD_RESPONSAVEL, COD_EMP, ID_TERMO)
+             DO NOTHING
+             RETURNING ID, ACEITO_EM`,
+            [
+                codResponsavel,
+                codEmp,
+                idTermo,
+                req.ip,
+                req.get('user-agent') || null
+            ]
+        );
+
+        await client.query('COMMIT');
+
+        return res.json({
+            sucesso: true,
+            mensagem: 'Concordância registrada com sucesso.',
+            versao: termo.rows[0].versao,
+            aceite: aceite.rows[0] || null
+        });
+
+    } catch (error) {
+        await client.query('ROLLBACK');
+
+        console.error('Erro ao registrar aceite:', error);
+
+        return res.status(500).json({
+            erro: 'Erro ao registrar concordância.'
+        });
+
+    } finally {
+        client.release();
+    }
+});
+
+
