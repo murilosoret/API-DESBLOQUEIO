@@ -559,6 +559,7 @@ app.put('/empresa/:cnpj/dados', authOuSenha, async (req, res) => {
 // =============================================
 // ROTA: LISTAR PARCELAS DE UMA EMPRESA
 // =============================================
+
 app.get('/parcelas/:cnpj', authOuSenha, async (req, res) => {
     const cnpj = limparCnpj(req.params.cnpj);
     const cnpjFormatado = formatarCnpj(cnpj);
@@ -570,34 +571,43 @@ app.get('/parcelas/:cnpj', authOuSenha, async (req, res) => {
         );
 
         if (empresaResult.rows.length === 0) {
-            return res.status(404).json({ erro: 'Empresa não encontrada' });
+            return res.status(404).json({
+                erro: 'Empresa não encontrada'
+            });
         }
 
         const codEmp = empresaResult.rows[0].cod_emp;
 
         const parcelasResult = await pool.query(
-            `SELECT 
-                NUMERO_PARCELA as numero_parcela,
-                VALOR::DECIMAL(10,2) as valor,
-                DATA_VENCIMENTO as data_vencimento,
-                DATA_PAGAMENTO as data_pagamento,
-                PAGO as pago,
-                JUROS::DECIMAL(10,2) as juros,
-                MULTA::DECIMAL(10,2) as multa,
-                FORMA_PAGAMENTO as forma_pagamento,
-                STATUS as status
-             FROM PARCELAS 
-             WHERE COD_EMP = $1 
+            `SELECT
+                NUMERO_PARCELA AS numero_parcela,
+                VALOR::DECIMAL(10,2) AS valor,
+                DATA_VENCIMENTO AS data_vencimento,
+                DATA_PAGAMENTO AS data_pagamento,
+                PAGO AS pago,
+                JUROS::DECIMAL(10,2) AS juros,
+                MULTA::DECIMAL(10,2) AS multa,
+                FORMA_PAGAMENTO AS forma_pagamento,
+                STATUS AS status,
+                DESCRICAO AS descricao
+             FROM PARCELAS
+             WHERE COD_EMP = $1
              ORDER BY NUMERO_PARCELA ASC`,
             [codEmp]
         );
 
         console.log(`📦 Parcelas encontradas: ${parcelasResult.rows.length}`);
-        res.json({ parcelas: parcelasResult.rows });
+
+        return res.json({
+            parcelas: parcelasResult.rows
+        });
 
     } catch (error) {
         console.error('Erro ao listar parcelas:', error);
-        res.status(500).json({ erro: 'Erro ao listar parcelas' });
+
+        return res.status(500).json({
+            erro: 'Erro ao listar parcelas'
+        });
     }
 });
 
@@ -860,10 +870,11 @@ app.post('/gerar-parcelas/:cnpj', authOuSenha, async (req, res) => {
             }
 
             const result = await pool.query(
-                `INSERT INTO PARCELAS 
-                 (COD_EMP, NUMERO_PARCELA, VALOR, DATA_VENCIMENTO, PAGO, STATUS, FORMA_PAGAMENTO) 
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-                [codEmp, proximoNumero, parcela.valor, parcela.data_vencimento, parcela.pago || false, status, null]
+                `INSERT INTO PARCELAS
+ (COD_EMP, NUMERO_PARCELA, VALOR, DATA_VENCIMENTO, PAGO, STATUS, FORMA_PAGAMENTO, DESCRICAO)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+                [codEmp, proximoNumero, parcela.valor, parcela.data_vencimento,
+                    parcela.pago || false, status, null, String(parcela.descricao || '').trim().slice(0, 200) || null]
             );
 
             if (result.rowCount > 0) {
@@ -955,6 +966,7 @@ app.delete('/excluir-parcela/:cnpj/:numero', authOuSenha, async (req, res) => {
 // =============================================
 // ROTA: LISTAR PARCELAS DO CLIENTE
 // =============================================
+
 app.get('/cliente/parcelas', auth, async (req, res) => {
     if (req.user?.role !== 'cliente') {
         return res.status(403).json({
@@ -988,7 +1000,9 @@ app.get('/cliente/parcelas', auth, async (req, res) => {
         );
 
         if (empresaResult.rowCount === 0) {
-            return res.status(404).json({ erro: 'Empresa não encontrada.' });
+            return res.status(404).json({
+                erro: 'Empresa não encontrada.'
+            });
         }
 
         const parcelasResult = await pool.query(
@@ -999,7 +1013,8 @@ app.get('/cliente/parcelas', auth, async (req, res) => {
                 DATA_PAGAMENTO AS data_pagamento,
                 PAGO AS pago,
                 FORMA_PAGAMENTO AS forma_pagamento,
-                STATUS AS status
+                STATUS AS status,
+                DESCRICAO AS descricao
              FROM PARCELAS
              WHERE COD_EMP = $1
              ORDER BY NUMERO_PARCELA ASC`,
@@ -1010,8 +1025,10 @@ app.get('/cliente/parcelas', auth, async (req, res) => {
             empresa: empresaResult.rows[0],
             parcelas: parcelasResult.rows
         });
+
     } catch (error) {
         console.error('Erro ao consultar parcelas do cliente:', error);
+
         return res.status(500).json({
             erro: 'Erro ao consultar mensalidades.'
         });
