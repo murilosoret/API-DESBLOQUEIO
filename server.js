@@ -171,6 +171,7 @@ function authOuSenha(req, res, next) {
 // Cadastra uma empresa e informa sua situação atual no sistema.
 // ROTA: REGISTRAR EMPRESA
 // =============================================
+
 app.post('/registrar', async (req, res) => {
     const {
         cnpj,
@@ -179,11 +180,16 @@ app.post('/registrar', async (req, res) => {
         email,
         telefone,
         plano,
-        valor_mensal
+        valor_mensal,
+        tempo_contrato_meses
     } = req.body;
 
     const cnpjLimpo = limparCnpj(cnpj);
     const cnpjFormatado = formatarCnpj(cnpjLimpo);
+
+    const tempoContrato = tempo_contrato_meses == null || tempo_contrato_meses === ''
+        ? null
+        : Number(tempo_contrato_meses);
 
     if (!cnpjLimpo || (!razao_social && !nome_fantasia)) {
         return res.status(400).json({
@@ -194,6 +200,15 @@ app.post('/registrar', async (req, res) => {
     if (cnpjLimpo.length !== 14) {
         return res.status(400).json({
             erro: 'CNPJ inválido. O CNPJ deve ter 14 caracteres.'
+        });
+    }
+
+    if (
+        tempoContrato !== null &&
+        (!Number.isInteger(tempoContrato) || tempoContrato <= 0)
+    ) {
+        return res.status(400).json({
+            erro: 'Tempo de contrato inválido. Informe os meses.'
         });
     }
 
@@ -249,11 +264,12 @@ app.post('/registrar', async (req, res) => {
                  TELEFONE,
                  PLANO,
                  VALOR_MENSAL,
+                 TEMPO_CONTRATO_MESES,
                  DATA_CADASTRO,
                  ATIVO,
                  BLOQUEADO
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), TRUE, TRUE)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), TRUE, TRUE)
              RETURNING COD_EMP`,
             [
                 cnpjFormatado,
@@ -262,7 +278,8 @@ app.post('/registrar', async (req, res) => {
                 email || null,
                 telefone || null,
                 plano || 'AXIOM_START',
-                valor_mensal || 130.00
+                valor_mensal || 130.00,
+                tempoContrato
             ]
         );
 
@@ -272,7 +289,7 @@ app.post('/registrar', async (req, res) => {
             `Nova empresa cadastrada: ${cnpjLimpo} - ${nomeFantasiaFinal}`
         );
 
-        res.json({
+        return res.json({
             sucesso: true,
             mensagem: 'Empresa cadastrada com sucesso',
             cod_emp: codEmp,
@@ -285,11 +302,12 @@ app.post('/registrar', async (req, res) => {
     } catch (error) {
         console.error('Erro ao registrar empresa:', error);
 
-        res.status(500).json({
+        return res.status(500).json({
             erro: 'Erro interno ao cadastrar empresa'
         });
     }
 });
+
 
 // =============================================
 // Atualiza o valor e o vencimento de uma parcela ainda não paga.
@@ -442,6 +460,7 @@ app.get('/verificar/:cnpj', async (req, res) => {
 // ROTA: LISTAR TODAS EMPRESAS (ADMIN)
 // =============================================
 
+
 app.get('/empresas', authOuSenha, async (req, res) => {
     try {
         const result = await pool.query(`
@@ -457,6 +476,7 @@ app.get('/empresas', authOuSenha, async (req, res) => {
                 E.MOTIVO_BLOQUEIO AS "MOTIVO_BLOQUEIO",
                 E.PLANO AS "PLANO",
                 E.VALOR_MENSAL AS "VALOR_MENSAL",
+                E.TEMPO_CONTRATO_MESES AS "TEMPO_CONTRATO_MESES",
                 TO_CHAR(E.DATA_CADASTRO, 'DD/MM/YYYY') AS "DATA_CADASTRO",
 
                 COUNT(P.COD_PAR) AS "TOTAL_PARCELAS",
@@ -498,6 +518,7 @@ app.get('/empresas', authOuSenha, async (req, res) => {
                 E.MOTIVO_BLOQUEIO,
                 E.PLANO,
                 E.VALOR_MENSAL,
+                E.TEMPO_CONTRATO_MESES,
                 E.DATA_CADASTRO
 
             ORDER BY E.COD_EMP DESC
@@ -516,10 +537,12 @@ app.get('/empresas', authOuSenha, async (req, res) => {
     }
 });
 
+
 // =============================================
 // Atualiza os dados cadastrais e comerciais de uma empresa.
 // ROTA: EDITAR DADOS DA EMPRESA
 // =============================================
+
 app.put('/empresa/:cnpj/dados', authOuSenha, async (req, res) => {
 
     const cnpj = limparCnpj(req.params.cnpj);
@@ -531,10 +554,14 @@ app.put('/empresa/:cnpj/dados', authOuSenha, async (req, res) => {
         email,
         telefone,
         plano,
-        valor_mensal
+        valor_mensal,
+        tempo_contrato_meses
     } = req.body;
 
-    // Validações
+    const tempoContrato = tempo_contrato_meses == null || tempo_contrato_meses === ''
+        ? null
+        : Number(tempo_contrato_meses);
+
     if (!nome_fantasia || !razao_social) {
         return res.status(400).json({
             sucesso: false,
@@ -554,6 +581,16 @@ app.put('/empresa/:cnpj/dados', authOuSenha, async (req, res) => {
         });
     }
 
+    if (
+        tempoContrato !== null &&
+        (!Number.isInteger(tempoContrato) || tempoContrato <= 0)
+    ) {
+        return res.status(400).json({
+            sucesso: false,
+            erro: 'Tempo de contrato inválido. Informe os meses.'
+        });
+    }
+
     try {
 
         const result = await pool.query(
@@ -564,8 +601,9 @@ app.put('/empresa/:cnpj/dados', authOuSenha, async (req, res) => {
                 EMAIL = $3,
                 TELEFONE = $4,
                 PLANO = $5,
-                VALOR_MENSAL = $6
-             WHERE CNPJ = $7
+                VALOR_MENSAL = $6,
+                TEMPO_CONTRATO_MESES = $7
+             WHERE CNPJ = $8
              RETURNING
                 COD_EMP,
                 CNPJ,
@@ -575,6 +613,7 @@ app.put('/empresa/:cnpj/dados', authOuSenha, async (req, res) => {
                 TELEFONE,
                 PLANO,
                 VALOR_MENSAL,
+                TEMPO_CONTRATO_MESES,
                 TO_CHAR(DATA_CADASTRO, 'DD/MM/YYYY') AS DATA_CADASTRO,
                 ATIVO,
                 BLOQUEADO`,
@@ -585,6 +624,7 @@ app.put('/empresa/:cnpj/dados', authOuSenha, async (req, res) => {
                 telefone?.trim() || null,
                 plano || 'MENSAL',
                 Number(valor_mensal),
+                tempoContrato,
                 cnpjFormatado
             ]
         );
@@ -615,6 +655,7 @@ app.put('/empresa/:cnpj/dados', authOuSenha, async (req, res) => {
         });
     }
 });
+
 
 
 // =============================================
