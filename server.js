@@ -2326,3 +2326,161 @@ app.get('/cliente/empresas', auth, async (req, res) => {
         return res.status(500).json({ erro: 'Erro ao listar empresas vinculadas.' });
     }
 });
+
+function exigirAdminPerfil(req, res, next) {
+    if (req.user?.role !== 'admin') {
+        return res.status(403).json({ erro: 'Acesso permitido somente para administradores.' });
+    }
+    next();
+}
+
+app.get('/admin/perfil', auth, exigirAdminPerfil, async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT COD_ADMIN AS id, NOME AS nome, USUARIO AS usuario,
+                    FOTO_PERFIL AS foto_perfil
+               FROM USUARIOS_ADMIN
+              WHERE COD_ADMIN = $1 AND ATIVO = TRUE`,
+            [req.user.id]
+        );
+        if (!result.rowCount) return res.status(404).json({ erro: 'Administrador não encontrado.' });
+        return res.json({ usuario: result.rows[0] });
+    } catch (error) {
+        console.error('Erro ao carregar perfil do administrador:', error);
+        return res.status(500).json({ erro: 'Erro ao carregar perfil.' });
+    }
+});
+
+app.put('/admin/perfil', auth, exigirAdminPerfil, async (req, res) => {
+    const nome = String(req.body?.nome || '').trim();
+    const usuario = String(req.body?.usuario || '').trim();
+    const fotoPerfil = req.body?.foto_perfil || null;
+    if (!nome || !usuario) return res.status(400).json({ erro: 'Nome e usuário são obrigatórios.' });
+    if (fotoPerfil && (!/^data:image\/jpeg;base64,/.test(fotoPerfil) || fotoPerfil.length > 900000)) {
+        return res.status(400).json({ erro: 'Foto inválida ou maior que o limite permitido.' });
+    }
+
+    try {
+        const result = await pool.query(
+            `UPDATE USUARIOS_ADMIN
+                SET NOME = $1, USUARIO = $2, FOTO_PERFIL = $3
+              WHERE COD_ADMIN = $4 AND ATIVO = TRUE
+              RETURNING COD_ADMIN AS id, NOME AS nome, USUARIO AS usuario,
+                        FOTO_PERFIL AS foto_perfil`,
+            [nome, usuario, fotoPerfil, req.user.id]
+        );
+        if (!result.rowCount) return res.status(404).json({ erro: 'Administrador não encontrado.' });
+        return res.json({ usuario: result.rows[0] });
+    } catch (error) {
+        if (error.code === '23505') return res.status(409).json({ erro: 'Esse nome de usuário já está em uso.' });
+        console.error('Erro ao atualizar perfil do administrador:', error);
+        return res.status(500).json({ erro: 'Erro ao atualizar perfil.' });
+    }
+});
+
+app.post('/admin/perfil/senha', auth, exigirAdminPerfil, async (req, res) => {
+    const senhaAtual = String(req.body?.senha_atual || '');
+    const novaSenha = String(req.body?.nova_senha || '');
+    if (!senhaAtual || novaSenha.length < 8) {
+        return res.status(400).json({ erro: 'Informe a senha atual e uma nova senha com pelo menos 8 caracteres.' });
+    }
+
+    try {
+        const atual = await pool.query(
+            'SELECT SENHA_HASH FROM USUARIOS_ADMIN WHERE COD_ADMIN = $1 AND ATIVO = TRUE',
+            [req.user.id]
+        );
+        if (!atual.rowCount) return res.status(404).json({ erro: 'Administrador não encontrado.' });
+        const senhaCorreta = await bcrypt.compare(senhaAtual, atual.rows[0].senha_hash);
+        if (!senhaCorreta) return res.status(401).json({ erro: 'A senha atual está incorreta.' });
+
+        const senhaHash = await bcrypt.hash(novaSenha, 12);
+        await pool.query(
+            'UPDATE USUARIOS_ADMIN SET SENHA_HASH = $1 WHERE COD_ADMIN = $2',
+            [senhaHash, req.user.id]
+        );
+        return res.json({ sucesso: true });
+    } catch (error) {
+        console.error('Erro ao alterar senha do administrador:', error);
+        return res.status(500).json({ erro: 'Erro ao alterar senha.' });
+    }
+});
+
+function exigirAdminPerfil(req, res, next) {
+    if (req.user?.role !== 'admin') {
+        return res.status(403).json({ erro: 'Acesso permitido somente para administradores.' });
+    }
+    next();
+}
+
+app.get('/admin/perfil', auth, exigirAdminPerfil, async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT COD_ADMIN AS id, NOME AS nome, USUARIO AS usuario,
+                    FOTO_PERFIL AS foto_perfil
+               FROM USUARIOS_ADMIN
+              WHERE COD_ADMIN = $1 AND ATIVO = TRUE`,
+            [req.user.id]
+        );
+        if (!result.rowCount) return res.status(404).json({ erro: 'Administrador não encontrado.' });
+        return res.json({ usuario: result.rows[0] });
+    } catch (error) {
+        console.error('Erro ao carregar perfil do administrador:', error);
+        return res.status(500).json({ erro: 'Erro ao carregar perfil.' });
+    }
+});
+
+app.put('/admin/perfil', auth, exigirAdminPerfil, async (req, res) => {
+    const nome = String(req.body?.nome || '').trim();
+    const usuario = String(req.body?.usuario || '').trim();
+    const fotoPerfil = req.body?.foto_perfil || null;
+    if (!nome || !usuario) return res.status(400).json({ erro: 'Nome e usuário são obrigatórios.' });
+    if (fotoPerfil && (!/^data:image\/jpeg;base64,/.test(fotoPerfil) || fotoPerfil.length > 900000)) {
+        return res.status(400).json({ erro: 'Foto inválida ou maior que o limite permitido.' });
+    }
+
+    try {
+        const result = await pool.query(
+            `UPDATE USUARIOS_ADMIN
+                SET NOME = $1, USUARIO = $2, FOTO_PERFIL = $3
+              WHERE COD_ADMIN = $4 AND ATIVO = TRUE
+              RETURNING COD_ADMIN AS id, NOME AS nome, USUARIO AS usuario,
+                        FOTO_PERFIL AS foto_perfil`,
+            [nome, usuario, fotoPerfil, req.user.id]
+        );
+        if (!result.rowCount) return res.status(404).json({ erro: 'Administrador não encontrado.' });
+        return res.json({ usuario: result.rows[0] });
+    } catch (error) {
+        if (error.code === '23505') return res.status(409).json({ erro: 'Esse nome de usuário já está em uso.' });
+        console.error('Erro ao atualizar perfil do administrador:', error);
+        return res.status(500).json({ erro: 'Erro ao atualizar perfil.' });
+    }
+});
+
+app.post('/admin/perfil/senha', auth, exigirAdminPerfil, async (req, res) => {
+    const senhaAtual = String(req.body?.senha_atual || '');
+    const novaSenha = String(req.body?.nova_senha || '');
+    if (!senhaAtual || novaSenha.length < 8) {
+        return res.status(400).json({ erro: 'Informe a senha atual e uma nova senha com pelo menos 8 caracteres.' });
+    }
+
+    try {
+        const atual = await pool.query(
+            'SELECT SENHA_HASH FROM USUARIOS_ADMIN WHERE COD_ADMIN = $1 AND ATIVO = TRUE',
+            [req.user.id]
+        );
+        if (!atual.rowCount) return res.status(404).json({ erro: 'Administrador não encontrado.' });
+        const senhaCorreta = await bcrypt.compare(senhaAtual, atual.rows[0].senha_hash);
+        if (!senhaCorreta) return res.status(401).json({ erro: 'A senha atual está incorreta.' });
+
+        const senhaHash = await bcrypt.hash(novaSenha, 12);
+        await pool.query(
+            'UPDATE USUARIOS_ADMIN SET SENHA_HASH = $1 WHERE COD_ADMIN = $2',
+            [senhaHash, req.user.id]
+        );
+        return res.json({ sucesso: true });
+    } catch (error) {
+        console.error('Erro ao alterar senha do administrador:', error);
+        return res.status(500).json({ erro: 'Erro ao alterar senha.' });
+    }
+});
