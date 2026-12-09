@@ -2296,3 +2296,33 @@ app.post('/cliente/selecionar-empresa', auth, async (req, res) => {
         });
     }
 });
+
+app.get('/cliente/empresas', auth, async (req, res) => {
+    if (req.user?.role !== 'cliente') {
+        return res.status(403).json({ erro: 'Acesso permitido somente para clientes.' });
+    }
+    const codResponsavel = Number(req.user.id ?? req.user.cod_responsavel);
+    if (!Number.isInteger(codResponsavel) || codResponsavel <= 0) {
+        return res.status(401).json({ erro: 'Sessão sem responsável vinculado. Entre novamente.' });
+    }
+    try {
+        const result = await pool.query(
+            `SELECT E.COD_EMP AS cod_emp,
+                    E.NOME_FANTASIA AS nome_fantasia,
+                    E.CNPJ AS cnpj,
+                    E.PLANO AS plano,
+                    RE.CARGO AS cargo
+               FROM RESPONSAVEL_EMPRESAS RE
+               JOIN EMPRESAS E ON E.COD_EMP = RE.COD_EMP
+              WHERE RE.COD_RESPONSAVEL = $1
+                AND RE.ATIVO = TRUE
+                AND E.ATIVO = TRUE
+              ORDER BY E.NOME_FANTASIA`,
+            [codResponsavel]
+        );
+        return res.json({ empresas: result.rows });
+    } catch (error) {
+        console.error('Erro ao listar empresas do responsável:', error);
+        return res.status(500).json({ erro: 'Erro ao listar empresas vinculadas.' });
+    }
+});
